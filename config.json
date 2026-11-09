@@ -8,7 +8,7 @@
   "access": "home",
   "project_dir": "~/dev/sandbox/nova-lab",
   "whisper_model": "small",
-  "language": "auto",
+  "language": "en",
   "voice_lang": "en",
   "voices": {
     "en": {
