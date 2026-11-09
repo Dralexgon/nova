@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Nova: hold Space, talk, and a sci-fi AI answers out loud.
+"""Nova: tap or hold Space, talk, and a sci-fi AI answers out loud.
 
 Backend: mic + Whisper, Claude (or Ollama), Kokoro voice. Faces connect to it:
 the Quickshell overlay (face/) over a Unix socket, or the web page (web/) over a WebSocket.
@@ -17,7 +17,7 @@ from pathlib import Path
 
 from aiohttp import WSMsgType, web
 
-from audio import Ears, Mic, Mouth, Player, speakable
+from audio import MIC_SR, Ears, Mic, Mouth, Player, speakable
 import theme
 from brain import make_brain
 from transcript import Transcript
@@ -83,6 +83,7 @@ class Nova:
         self.tray.follow_theme = bool(CFG.get("follow_theme", True))
         self.state = "idle"
         self.listening = False
+        self.ptt_since, self.ptt_up_ignored = 0.0, False  # see ptt()
         self.working = False
         self.turn: asyncio.Task | None = None
         self.shown = ""  # her subtitle as last sent: what she has said out loud so far
@@ -165,7 +166,7 @@ class Nova:
 
     async def tray_action(self, action: str):
         if action == "talk":
-            await self.ptt(not self.listening)
+            await self.ptt_toggle()
         elif action == "toggle":
             await self.set_mode("toggle")
         elif action == "theme":
@@ -218,20 +219,50 @@ class Nova:
                             b=[round(x, 3) for x in bands] if bands else None)
 
     # ---------- Push to talk ----------
+    # Every talk key works the same way (Space, the orb, SUPER + Space): hold it and she sends
+    # when you let go, or tap it and she keeps listening until the next press.
+    TAP_S = 0.35  # a release sooner than this is a tap
+    MIN_AUDIO_S = 0.4  # shorter recordings (a stray tap, a double-click) are dropped
+
     async def ptt(self, down: bool):
-        loop = asyncio.get_running_loop()
+        """down/up of any talk key. A press while listening sends; a release sends only
+        after a hold, so a tap leaves her listening."""
         if down:
-            if self.listening:
-                return
-            await self.interrupt()
-            await loop.run_in_executor(None, self.mic.start)
-            self.listening = True
-            await self.send(t="user_draft", text="")
-            asyncio.create_task(self.draft_loop())
-        elif self.listening:
-            audio = await loop.run_in_executor(None, self.mic.stop)
-            self.listening = False
-            self.turn = asyncio.create_task(self.converse(audio))
+            if self.listening:  # second press after a tap
+                self.ptt_up_ignored = True  # its release must not do anything
+                await self.end_listening()
+            else:
+                self.ptt_up_ignored = False
+                await self.start_listening()
+        elif self.ptt_up_ignored:
+            self.ptt_up_ignored = False
+        elif self.listening and time.monotonic() - self.ptt_since >= self.TAP_S:
+            await self.end_listening()
+
+    async def ptt_toggle(self):
+        """One-shot talk (tray, POST /api/talk): start listening, or send."""
+        self.ptt_up_ignored = False
+        await (self.end_listening() if self.listening else self.start_listening())
+
+    async def start_listening(self):
+        loop = asyncio.get_running_loop()
+        await self.interrupt()
+        await loop.run_in_executor(None, self.mic.start)
+        self.listening = True
+        self.ptt_since = time.monotonic()
+        await self.send(t="user_draft", text="")
+        asyncio.create_task(self.draft_loop())
+
+    async def end_listening(self):
+        if not self.listening:
+            return
+        loop = asyncio.get_running_loop()
+        audio = await loop.run_in_executor(None, self.mic.stop)
+        self.listening = False
+        if len(audio) < self.MIN_AUDIO_S * MIC_SR:
+            await self.send(t="user_draft", text="")  # clear the empty draft
+            return
+        self.turn = asyncio.create_task(self.converse(audio))
 
     async def draft_loop(self):
         """While the user talks, show a live draft of their words (smaller Whisper model)."""
@@ -451,10 +482,12 @@ class Nova:
         return ws
 
     async def api(self, request):
-        """Global shortcuts: POST /api/{talk,stop,toggle,mini,full,new,quit,theme,theme-desktop,theme-default}."""
+        """Global shortcuts: POST /api/{talk,talk-down,talk-up,stop,toggle,mini,full,new,quit,theme,theme-desktop,theme-default}."""
         cmd = request.match_info["cmd"]
         if cmd == "talk":
-            await self.ptt(not self.listening)
+            await self.ptt_toggle()
+        elif cmd in ("talk-down", "talk-up"):  # SUPER + Space: press and release binds
+            await self.ptt(cmd == "talk-down")
         elif cmd in ("stop", "new", "quit"):
             await self.handle({"t": cmd})
         elif cmd in ("toggle", "mini", "full"):

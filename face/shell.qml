@@ -194,7 +194,7 @@ ShellRoot {
                     }
                 }
                 Repeater {
-                    model: ["HOLD SPACE · TALK", "ESC · SILENCE", "M · MINI", "T · THEME", "N · NEW CONVERSATION", "CTRL+Q · QUIT"]
+                    model: ["SPACE · TAP OR HOLD TO TALK", "ESC · SILENCE", "M · MINI", "T · THEME", "N · NEW CONVERSATION", "CTRL+Q · QUIT"]
                     Text { anchors.right: parent.right; text: modelData; color: root.alpha(orb.tint, 0.45)
                            font { family: root.mono; pixelSize: 11; letterSpacing: 3 } }
                 }

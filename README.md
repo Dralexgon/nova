@@ -1,6 +1,6 @@
 # Nova
 
-A voice-only sci-fi AI companion. Hold **Space**, talk, release, and Nova answers
+A voice-only sci-fi AI companion. Tap or hold **Space**, talk, and Nova answers
 out loud while a reactive orb shows her listening, thinking and speaking.
 
 - Ears: faster-whisper (`small`, CPU)
@@ -14,10 +14,14 @@ out loud while a reactive orb shows her listening, thinking and speaking.
 
 Controls:
 - `SUPER + A`: open Nova, then switch between full screen and the mini orb (top right)
-- `SUPER + Space`: talk from anywhere (press to listen, press again to send)
-- Full screen: hold Space to talk, Esc to stop her, M to go mini, T to switch theme, N for a new
+- Talking works the same on every talk key (Space, the mini orb, `SUPER + Space`): **hold** it and
+  she sends when you let go, or **tap** it and she keeps listening until your next press. A release
+  within 0.35 s is a tap; recordings under 0.4 s are dropped (`Nova.ptt()`). The tray's "Talk" and
+  `POST /api/talk` are one-shot toggles.
+- `SUPER + Space`: talk from anywhere
+- Full screen: Space to talk, Esc to stop her, M to go mini, T to switch theme, N for a new
   conversation, Ctrl+Q to quit
-- Mini orb: hold the mouse on it to talk, double-click to go full screen; the rest is click-through
+- Mini orb: click or hold the mouse on it to talk, double-click to go full screen; the rest is click-through
 - Subtitles: your words appear live while you talk (a quick draft, then the exact text when you
   release), and hers appear word by word in step with her voice, in full screen and under the mini orb
 - She can shrink herself, come back, or open files/URLs to show you (`[[mini]]`, `[[full]]`,
@@ -66,7 +70,7 @@ saved as `follow_theme` in `config.json`.
 `app.py` is the backend (ears, brain, voice). Faces are separate clients:
 - `face/` (Quickshell) talks JSON lines over `$XDG_RUNTIME_DIR/nova.sock`
 - `web/` (browser) talks the same messages over `ws://127.0.0.1:8765/ws`
-- HTTP: `POST /api/{talk,stop,toggle,mini,full,new,quit,theme,theme-desktop,theme-default}` (the first ones are used by the Hyprland binds)
+- HTTP: `POST /api/{talk,talk-down,talk-up,stop,toggle,mini,full,new,quit,theme,theme-desktop,theme-default}` (the first ones are used by the Hyprland binds)
 
 Shaders: edit `face/shaders/orb.frag`, then `nix-shell --run face/build-shaders.sh`
 (Quickshell reloads it live).
