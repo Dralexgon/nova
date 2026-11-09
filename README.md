@@ -34,3 +34,6 @@ the work, not just the voice.
 - `whisper_model`: `small` (default), `base` (faster), `medium` (more accurate)
 - `coding`, `project_dir`: see Coding
 - `window`: `app` (borderless, managed by Hyprland), `kiosk`, or `none` (just print the URL)
+
+## TODO
+- [ ] VR space where I can use Nova like Jarvis from Iron Man
