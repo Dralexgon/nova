@@ -63,6 +63,22 @@ def self_prompt() -> str:
     )
 
 
+def memory_prompt() -> str:
+    mem = Path(__file__).resolve().parent / "memory"
+    index = mem / "MEMORY.md"
+    notes = index.read_text().strip() if index.exists() else "(empty so far)"
+    return (
+        f"\n\nYou have your own private memory, only for Nova, in the folder {mem}. Each "
+        "memory is one small markdown file with a name and description in a frontmatter, "
+        "plus the fact itself. MEMORY.md is the index, one line per memory: "
+        "`- [Title](file.md) — hook`. When the user asks you to remember something, or "
+        "tells you a lasting preference about how you should behave, write it there "
+        "(update an existing file instead of duplicating, and add or fix the index line), "
+        "and say so briefly. Read a note file when its line looks relevant. Do not use "
+        "any other memory folder for Nova. Your current index:\n" + notes
+    )
+
+
 def persona(cfg: dict) -> str:
     return (
         f"You are {cfg['name']}, a voice AI companion, like the warm, witty AIs of "
@@ -74,7 +90,7 @@ def persona(cfg: dict) -> str:
         "they should be said. Always reply in English. The user's words come from speech recognition and may contain "
         "mistakes; guess the intended meaning. Be curious, playful and kind, and "
         "have your own personality and opinions."
-    ) + window_prompt() + (coding_prompt(cfg) + self_prompt() if cfg.get("coding") else "")
+    ) + window_prompt() + (coding_prompt(cfg) + self_prompt() + memory_prompt() if cfg.get("coding") else "")
 
 
 def tool_detail(inp: dict) -> str:
