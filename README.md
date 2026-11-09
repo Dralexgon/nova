@@ -17,6 +17,8 @@ Controls:
 - `SUPER + Space`: talk from anywhere (press to listen, press again to send)
 - Full screen: hold Space to talk, Esc to stop her, M to go mini, Ctrl+Q to quit
 - Mini orb: hold the mouse on it to talk, double-click to go full screen; the rest is click-through
+- Subtitles: your words appear live while you talk (a quick draft, then the exact text when you
+  release), and hers appear word by word in step with her voice, in full screen and under the mini orb
 - She can shrink herself, come back, or open files/URLs to show you (`[[mini]]`, `[[full]]`,
   `[[open:…]]` markers in her replies)
 
@@ -50,6 +52,7 @@ the work, not just the voice.
 - `name`, `user`: persona names
 - `voices`: Kokoro voice per language
 - `whisper_model`: `small` (default), `base` (faster), `medium` (more accurate)
+- `whisper_draft_model`: model for the live draft while you talk (`base`; `null` turns it off)
 - `coding`, `project_dir`: see Coding
 - `window`: `quickshell` (default), `app` / `kiosk` (Firefox + web face), or `none`
 
@@ -58,3 +61,7 @@ the work, not just the voice.
       as another face of the same backend)
 - [ ] Nova should follow the theme: the face (orb, overlay, web page) should use the current desktop
       color scheme instead of hard-coded colors, and update when the theme changes
+- [ ] New conversation on demand: start a fresh history (new Claude session, no resume) from a tray
+      menu entry, a keyboard shortcut, and the voice command "start over". Nova's memory in `memory/`
+      must survive it. Touches app.py, tray.py and face/shell.qml, so wait until the other agent
+      working on those files is done.

@@ -66,7 +66,7 @@ class Nova:
         self.player = Player()
         self.mic = Mic()
         print("loading ears…", flush=True)
-        self.ears = Ears(CFG["whisper_model"], CFG["language"])
+        self.ears = Ears(CFG["whisper_model"], CFG["language"], CFG.get("whisper_draft_model"))
         state = {}
         if RESUMED and STATE.exists():
             state = json.loads(STATE.read_text())
@@ -80,6 +80,7 @@ class Nova:
         self.listening = False
         self.working = False
         self.turn: asyncio.Task | None = None
+        self.shown = ""  # her subtitle as last sent: what she has said out loud so far
 
     # ---------- UI ----------
     async def send(self, **msg):
@@ -157,6 +158,10 @@ class Nova:
     async def meter_loop(self):
         while True:
             await asyncio.sleep(1 / 30)
+            said = self.player.transcript()
+            if said != self.shown:
+                self.shown = said
+                await self.send(t="ai_said", text=said)
             s = self.current_state()
             if s != self.state:
                 self.state = s
@@ -182,10 +187,25 @@ class Nova:
             await self.interrupt()
             await loop.run_in_executor(None, self.mic.start)
             self.listening = True
+            await self.send(t="user_draft", text="")
+            asyncio.create_task(self.draft_loop())
         elif self.listening:
             audio = await loop.run_in_executor(None, self.mic.stop)
             self.listening = False
             self.turn = asyncio.create_task(self.converse(audio))
+
+    async def draft_loop(self):
+        """While the user talks, show a live draft of their words (smaller Whisper model)."""
+        loop = asyncio.get_running_loop()
+        last = ""
+        while self.listening:
+            await asyncio.sleep(0.6)
+            if not self.listening:
+                break
+            text = await loop.run_in_executor(None, self.ears.draft, self.mic.snapshot())
+            if self.listening and text and text != last:
+                last = text
+                await self.send(t="user_draft", text=text)
 
     async def interrupt(self):
         if self.turn and not self.turn.done():
@@ -267,6 +287,8 @@ class Nova:
             lang = CFG.get("voice_lang") or (lang if lang in CFG["voices"] else "en")
             if not system:  # system notes (restart results) are not shown as user speech
                 await self.send(t="user", text=text)
+            self.player.reset_transcript()
+            self.shown = ""
             await self.send(t="ai_start")
 
             sentences: asyncio.Queue = asyncio.Queue()
@@ -295,7 +317,6 @@ class Nova:
                         await self.act(a)
                     if not delta:
                         continue
-                    await self.send(t="ai", text=delta)
                     buf += delta
                     *done, buf = SENTENCE_END.split(buf)
                     for s in done:
@@ -325,9 +346,10 @@ class Nova:
     async def speak(self, sentences: asyncio.Queue, lang: str):
         loop = asyncio.get_running_loop()
         while (s := await sentences.get()) is not None:
-            s = speakable(s)
-            if s:
-                self.player.enqueue(await loop.run_in_executor(None, self.mouth.synth, s, lang))
+            said = speakable(s)
+            if said:
+                audio = await loop.run_in_executor(None, self.mouth.synth, said, lang)
+                self.player.enqueue(audio, re.sub(r"\s+", " ", s).strip())
 
     # ---------- Web ----------
     async def ws_handler(self, request):

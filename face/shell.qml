@@ -15,6 +15,7 @@ ShellRoot {
     property string name: "NOVA"
     property string sys: "LINK · CONNECTING"
     property string you: ""
+    property bool youDraft: false  // live draft while the user is still talking
     property string ai: ""
     property string tool: ""
     property string err: ""
@@ -23,6 +24,7 @@ ShellRoot {
     readonly property var labels: ({ idle: "STANDBY", listening: "LISTENING", thinking: "PROCESSING",
                                      working: "WORKING", speaking: "SPEAKING" })
     readonly property string mono: "JetBrains Mono"
+    readonly property int capH: 92  // mini mode caption area under the orb
 
     property bool quiet: false  // subtitles fade out after a quiet while
 
@@ -57,9 +59,10 @@ ShellRoot {
             orb.targetLevel = m.v;
             orb.targetBands = m.b || [];
             break;
-        case "user": you = m.text; ai = ""; break;
+        case "user_draft": you = m.text; youDraft = true; ai = ""; lastTalk = Date.now(); break;
+        case "user": you = m.text; youDraft = false; ai = ""; break;
         case "ai_start": ai = ""; break;
-        case "ai": ai += m.text; lastTalk = Date.now(); break;
+        case "ai_said": ai = m.text; lastTalk = Date.now(); break;  // in step with her voice
         case "tool": tool = "› " + m.name.toUpperCase() + "  " + (m.detail || ""); break;
         case "mode": mode = m.v; break;
         case "error": err = "ERR · " + m.text; break;
@@ -93,7 +96,7 @@ ShellRoot {
         anchors { top: true; right: true; left: !root.mini; bottom: !root.mini }
         margins { top: root.mini ? 24 : 0; right: root.mini ? 24 : 0 }
         implicitWidth: 300
-        implicitHeight: 300
+        implicitHeight: 300 + root.capH
         color: "transparent"
 
         // in mini mode only the orb itself takes clicks; the rest is click-through
@@ -115,7 +118,7 @@ ShellRoot {
             id: orb
             mood: root.state
             anchors.fill: parent
-            anchors.bottomMargin: root.mini ? 26 : 0
+            anchors.bottomMargin: root.mini ? 26 + root.capH : 0
             orbRadius: root.mini ? 0.2 : 0.14
         }
 
@@ -202,15 +205,23 @@ ShellRoot {
 
                 Text {
                     width: parent.width; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap
-                    text: root.you ? "› " + root.you : ""
-                    color: "#73c8d7e6"; font.pixelSize: 17
+                    text: root.you ? "› " + root.you + (root.youDraft ? " …" : "") : ""
+                    color: root.youDraft ? "#a0ffd49a" : "#73c8d7e6"; font.pixelSize: 17
                 }
-                Text {
-                    width: parent.width; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap
-                    maximumLineCount: 3; elide: Text.ElideLeft
-                    text: root.ai
-                    color: "#f2e1f5ff"; font { pixelSize: 26; weight: Font.Medium }
-                    style: Text.Raised; styleColor: root.alpha(orb.tint, 0.35)
+                Item {
+                    width: parent.width
+                    height: Math.min(aiText.implicitHeight, aiText.lineH * 3 + 4)
+                    clip: true
+                    Text {
+                        id: aiText
+                        readonly property real lineH: fontMetrics.lineSpacing
+                        anchors.bottom: parent.bottom
+                        width: parent.width; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap
+                        text: root.ai
+                        color: "#f2e1f5ff"; font { pixelSize: 26; weight: Font.Medium }
+                        style: Text.Raised; styleColor: root.alpha(orb.tint, 0.35)
+                        FontMetrics { id: fontMetrics; font: aiText.font }
+                    }
                 }
             }
             Text {
@@ -222,10 +233,37 @@ ShellRoot {
         // ---- mini mode status
         Text {
             visible: root.mini
-            anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 6 }
+            anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: root.capH + 6 }
             text: root.labels[root.state] || ""
             color: root.alpha(orb.tint, 0.85); font { family: root.mono; pixelSize: 9; letterSpacing: 4 }
             style: Text.Outline; styleColor: "#aa000000"
+        }
+
+        // ---- mini mode caption: your draft while you talk, then her words as she says them
+        Rectangle {
+            id: cap
+            readonly property string line: root.state === "listening" || !root.ai
+                ? (root.you ? "› " + root.you : "") : root.ai
+            visible: root.mini && line !== ""
+            opacity: root.quiet ? 0 : 1
+            Behavior on opacity { NumberAnimation { duration: 1200 } }
+            anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 4 }
+            width: capText.contentWidth + 20
+            height: Math.min(root.capH - 8, capText.contentHeight + 12)
+            radius: 10
+            color: "#cc050b16"
+            border { width: 1; color: root.alpha(orb.tint, 0.25) }
+            clip: true
+            Text {
+                // newest lines stay visible: anchored to the bottom, older ones clipped above
+                id: capText
+                anchors { bottom: parent.bottom; bottomMargin: 6; horizontalCenter: parent.horizontalCenter }
+                width: win.width - 32
+                horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap
+                text: cap.line
+                color: root.state === "listening" ? "#e6ffd49a" : "#f2e1f5ff"
+                font.pixelSize: 13
+            }
         }
     }
 }

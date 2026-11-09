@@ -24,16 +24,19 @@
           transition: opacity 1.2s; }
   #you { color: rgba(200, 215, 230, .45); font-size: 17px; letter-spacing: .04em; min-height: 1.4em; margin-bottom: 10px; }
   #you:not(:empty)::before { content: "› "; color: rgba(var(--c), .6); }
+  #you.draft { color: rgba(255, 212, 154, .7); }
+  #you.draft:not(:empty)::after { content: " …"; }
   #ai { color: rgba(225, 245, 255, .95); font-size: clamp(20px, 2.1vw, 30px); font-weight: 500; line-height: 1.35;
         text-shadow: 0 0 18px rgba(var(--c), .45); max-height: 4.1em; overflow: hidden;
         display: flex; flex-direction: column; justify-content: flex-end; }
   #tool { left: 0; right: 0; top: calc(50% + min(31vh, 31vw) + 26px); text-align: center;
           font-size: 11px; letter-spacing: .2em; color: rgba(var(--c), .5); text-transform: none; }
   /* mini mode: Hyprland shrinks the window to a small orb in a corner */
-  body.mini #tl, body.mini #tr, body.mini #fps, body.mini #you, body.mini #tool, body.mini #err { display: none; }
+  body.mini #tl, body.mini #tr, body.mini #fps, body.mini #tool, body.mini #err { display: none; }
   body.mini #status { top: auto; bottom: 6px; font-size: 9px; letter-spacing: .4em; }
   body.mini #subs { bottom: 18px; width: 92vw; }
   body.mini #ai { font-size: 11px; max-height: 2.7em; }
+  body.mini #you { font-size: 10px; min-height: 0; margin-bottom: 2px; }
   #err { position: fixed; bottom: 18px; left: 34px; color: #ff7a8a; font: 12px "Share Tech Mono", monospace; }
 </style>
 </head>
@@ -108,9 +111,10 @@ function connect() {
       $("sys").textContent = `ONLINE · CORE ${m.brain.toUpperCase()}${m.coding ? " · CODE" : ""}`; setState(m.state);
     } else if (m.t === "state") setState(m.v);
     else if (m.t === "level") { target = m.v; if (m.b) bandsT = m.b; else bandsT.fill(0); }
-    else if (m.t === "user") { $("you").textContent = m.text; $("aitext").textContent = ""; }
+    else if (m.t === "user_draft") { $("you").textContent = m.text; $("you").classList.add("draft"); $("aitext").textContent = ""; lastTalk = performance.now(); }
+    else if (m.t === "user") { $("you").textContent = m.text; $("you").classList.remove("draft"); $("aitext").textContent = ""; }
     else if (m.t === "ai_start") $("aitext").textContent = "";
-    else if (m.t === "ai") { $("aitext").textContent += m.text; lastTalk = performance.now(); }
+    else if (m.t === "ai_said") { $("aitext").textContent = m.text; lastTalk = performance.now(); }
     else if (m.t === "tool") $("tool").textContent = `› ${m.name.toUpperCase()}  ${m.detail || ""}`;
     else if (m.t === "error") $("err").textContent = "ERR · " + m.text;
   };

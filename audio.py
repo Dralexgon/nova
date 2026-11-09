@@ -53,6 +53,13 @@ class Mic:
         self.last = None
         return np.concatenate(self.frames) if self.frames else np.zeros(0, np.float32)
 
+    def snapshot(self, max_s: float = 30) -> np.ndarray:
+        """The audio recorded so far (last max_s seconds), while still recording."""
+        frames = list(self.frames)
+        if not frames:
+            return np.zeros(0, np.float32)
+        return np.concatenate(frames)[-int(MIC_SR * max_s):]
+
     def meter(self):
         b = self.last
         level = float(np.sqrt(np.mean(b**2))) * 6 if b is not None else 0.0
@@ -63,8 +70,10 @@ class Player:
     """Always-open output stream fed from a queue, so we can meter what plays."""
 
     def __init__(self):
-        self.q: deque[np.ndarray] = deque()
+        self.q: deque[tuple[np.ndarray, str]] = deque()
         self.cur = None
+        self.cur_text = ""
+        self.said: list[str] = []  # text of the chunks fully played this turn
         self.pos = 0
         self.last = None
         self.lock = threading.Lock()
@@ -81,23 +90,44 @@ class Player:
                 if self.cur is None:
                     if not self.q:
                         break
-                    self.cur, self.pos = self.q.popleft(), 0
+                    (self.cur, self.cur_text), self.pos = self.q.popleft(), 0
                 n = min(frames - i, len(self.cur) - self.pos)
                 out[i : i + n, 0] = self.cur[self.pos : self.pos + n]
                 i += n
                 self.pos += n
                 if self.pos >= len(self.cur):
-                    self.cur = None
+                    if self.cur_text:
+                        self.said.append(self.cur_text)
+                    self.cur, self.cur_text = None, ""
         self.last = out[:, 0].copy() if i else None
 
-    def enqueue(self, samples: np.ndarray):
+    def enqueue(self, samples: np.ndarray, text: str = ""):
         with self.lock:
-            self.q.append(samples.astype(np.float32))
+            self.q.append((samples.astype(np.float32), text))
 
     def clear(self):
+        """Stop playing; keep the part of the current sentence that was already said."""
         with self.lock:
+            if self.cur is not None and self.cur_text:
+                part = reveal(self.cur_text, self.pos / len(self.cur))
+                if part:
+                    self.said.append(part + "…")
             self.q.clear()
-            self.cur = None
+            self.cur, self.cur_text = None, ""
+
+    def reset_transcript(self):
+        with self.lock:
+            self.said = []
+
+    def transcript(self) -> str:
+        """What has been said out loud so far this turn, word by word with the audio."""
+        with self.lock:
+            parts = list(self.said)
+            if self.cur is not None and self.cur_text:
+                part = reveal(self.cur_text, self.pos / len(self.cur))
+                if part:
+                    parts.append(part)
+        return " ".join(parts)
 
     @property
     def busy(self) -> bool:
@@ -110,11 +140,22 @@ class Player:
 
 
 class Ears:
-    def __init__(self, model: str, language: str):
+    def __init__(self, model: str, language: str, draft_model: str | None = None):
         from faster_whisper import WhisperModel
 
         self.model = WhisperModel(model, device="cpu", compute_type="int8")
+        # a smaller, faster model for the live draft shown while the user talks
+        self.drafter = (WhisperModel(draft_model, device="cpu", compute_type="int8")
+                        if draft_model else None)
         self.language = None if language == "auto" else language
+
+    def draft(self, audio: np.ndarray) -> str:
+        if self.drafter is None or audio.size < MIC_SR * 0.5:
+            return ""
+        segs, _ = self.drafter.transcribe(
+            audio, language=self.language, beam_size=1, vad_filter=True,
+            condition_on_previous_text=False, without_timestamps=True)
+        return " ".join(s.text for s in segs).strip()
 
     def transcribe(self, audio: np.ndarray) -> tuple[str, str]:
         if audio.size < MIC_SR * 0.3:
@@ -139,6 +180,17 @@ class Mouth:
             text, voice=v["voice"], speed=v.get("speed", 1.0), lang=v["lang"]
         )
         return samples
+
+
+def reveal(text: str, frac: float) -> str:
+    """The first frac of text, cut at a word boundary (speech progress -> subtitle)."""
+    if frac >= 1:
+        return text
+    n = int(len(text) * max(0.0, frac))
+    if n <= 0:
+        return ""
+    end = text.find(" ", n)
+    return text if end < 0 else text[:end]
 
 
 def speakable(text: str) -> str:
