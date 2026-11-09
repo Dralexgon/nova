@@ -11,11 +11,24 @@ from pathlib import Path
 import aiohttp
 
 
+def home_access(cfg: dict) -> bool:
+    return cfg.get("access", "project") == "home"
+
+
 def coding_prompt(cfg: dict) -> str:
+    where = (
+        f"in {cfg['user']}'s home folder {Path.home()}, which is your working folder: you "
+        "can read and change anything in it. Risky actions are checked by Claude Code's "
+        "auto mode and may be refused; if so, explain out loud what you wanted to do. "
+        "Confirm destructive actions out loud before doing them, because the user's "
+        "words come from speech recognition and can be misheard."
+        if home_access(cfg) else
+        f"in the project folder {cfg['project_dir']} (you can only write inside it)."
+    )
     return (
-        f"\n\nYou can also really work on code, with your tools, in the project folder "
-        f"{cfg['project_dir']} (you can only write inside it). When {cfg['user']} asks for "
-        "code, do the work for real: read, edit, run and test. Before using tools, say one "
+        "\n\nYou can also really work on the computer and on code, with your tools, "
+        + where + f" When {cfg['user']} asks for something, do the work for real: read, "
+        "edit, run and test. Before using tools, say one "
         "short sentence about what you are going to do. When done, sum up what you did in "
         "one to three spoken sentences. Files you write contain normal code; only your "
         "spoken replies avoid code. Never read code, paths or long identifiers aloud. Ask "
@@ -81,8 +94,9 @@ class ClaudeBrain:
         if self.cfg.get("coding"):
             # Claude Code tools; edits auto-accepted only inside cwd, Bash sandboxed
             # (bubblewrap: writes only inside cwd), anything else is refused.
+            # access "home": cwd is ~, and auto mode reviews risky actions.
             cmd += [
-                "--permission-mode", "acceptEdits",
+                "--permission-mode", "auto" if home_access(self.cfg) else "acceptEdits",
                 "--settings", json.dumps({"sandbox": {"enabled": True,
                                                       "autoAllowBashIfSandboxed": True}}),
                 "--append-system-prompt", persona(self.cfg),
@@ -185,7 +199,9 @@ class OllamaBrain:
 
 
 def make_brain(cfg: dict, cwd):
-    if cfg.get("coding"):
+    if cfg.get("coding") and home_access(cfg):
+        cwd = Path.home()
+    elif cfg.get("coding"):
         cwd = Path(cfg["project_dir"]).expanduser()
         cwd.mkdir(parents=True, exist_ok=True)
     return (OllamaBrain if cfg["brain"] == "ollama" else ClaudeBrain)(cfg, cwd)

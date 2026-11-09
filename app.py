@@ -17,6 +17,7 @@ from aiohttp import WSMsgType, web
 
 from audio import Ears, Mic, Mouth, Player, speakable
 from brain import make_brain
+from tray import Tray
 
 BASE = Path(__file__).resolve().parent
 CFG = json.loads((BASE / "config.json").read_text())
@@ -68,6 +69,7 @@ class Nova:
         self.faces: set[asyncio.StreamWriter] = set()  # Quickshell face(s) on the Unix socket
         self.mode = "full"
         self.quit = asyncio.Event()
+        self.tray = Tray(self, CFG["name"])
         self.state = "idle"
         self.listening = False
         self.working = False
@@ -94,6 +96,7 @@ class Nova:
         if mode in ("full", "mini"):
             self.mode = mode
             await self.send(t="mode", v=mode)
+            self.tray.update(mode=mode)
 
     def hello(self) -> dict:
         return {"t": "hello", "name": CFG["name"], "state": self.state, "mode": self.mode,
@@ -115,6 +118,14 @@ class Nova:
             await self.interrupt()
             await self.send(t="quit")
             self.quit.set()
+
+    async def tray_action(self, action: str):
+        if action == "talk":
+            await self.ptt(not self.listening)
+        elif action == "toggle":
+            await self.set_mode("toggle")
+        else:
+            await self.handle({"t": action})
 
     async def face_conn(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         self.faces.add(writer)
@@ -144,6 +155,7 @@ class Nova:
             if s != self.state:
                 self.state = s
                 await self.send(t="state", v=s)
+                self.tray.update(state=s)
             if not self.clients and not self.faces:
                 continue
             if s == "listening":
@@ -350,6 +362,7 @@ async def main():
     url = f"http://127.0.0.1:{port}/"
     print(f"{CFG['name']} online at {url}", flush=True)
     asyncio.create_task(nova.meter_loop())
+    await nova.tray.start()
     SOCK.unlink(missing_ok=True)
     face_server = await asyncio.start_unix_server(nova.face_conn, path=str(SOCK))
     os.chmod(SOCK, 0o600)

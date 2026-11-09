@@ -10,4 +10,5 @@ dependencies = [
   "kokoro-onnx>=0.4",
   "sounddevice>=0.5",
   "numpy",
+  "dbus-fast>=2.0",
 ]

@@ -30,7 +30,8 @@ Shaders: edit `face/shaders/orb.frag`, then `nix-shell --run face/build-shaders.
 (Quickshell reloads it live).
 
 ## Coding
-With `"coding": true`, Nova has the normal Claude Code tools in `project_dir`
+With `"coding": true`, Nova has the normal Claude Code tools. `"access": "home"` (current): she
+works in your home folder, in Claude Code auto mode (risky actions are reviewed). `"access": "project"`: only in `project_dir`
 (default `~/dev/sandbox/nova-lab`). Edits are auto-accepted only inside it, and Bash runs in
 Claude Code's sandbox, which can only write inside it. Interrupting her (Space/Esc) stops
 the work, not just the voice.
