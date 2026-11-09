@@ -1,0 +1,13 @@
+[project]
+name = "nova"
+version = "0.1.0"
+description = "Voice-only sci-fi AI companion: Whisper ears, Claude brain, Kokoro voice"
+authors = [{ name = "Dralexgon" }]
+requires-python = ">=3.10"
+dependencies = [
+  "aiohttp>=3.9",
+  "faster-whisper>=1.0",
+  "kokoro-onnx>=0.4",
+  "sounddevice>=0.5",
+  "numpy",
+]
