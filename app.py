@@ -172,6 +172,9 @@ def open_window(url: str):
         'user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);\n'
         'user_pref("toolkit.telemetry.reportingpolicy.firstRun", false);\n'
         'user_pref("browser.sessionstore.resume_from_crash", false);\n'
+        'user_pref("gfx.webrender.all", true);\n'
+        'user_pref("gfx.canvas.accelerated", true);\n'
+        'user_pref("gfx.canvas.accelerated.force-enabled", true);\n'
     )
     args = ["firefox", "--new-instance", "--name", "nova", "--class", "nova", "--profile", str(profile)]
     if mode == "kiosk":

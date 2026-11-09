@@ -37,15 +37,36 @@
 <div class="hud" id="status">STANDBY</div>
 <div id="subs"><div id="you"></div><div id="ai"><span id="aitext"></span></div></div>
 <div id="err"></div>
+<div class="hud" id="fps" style="bottom:18px;right:34px;font-size:10px;opacity:.5"></div>
 <script>
 const cv = document.getElementById("c"), g = cv.getContext("2d");
 const $ = id => document.getElementById(id);
+// Render at <= ~1080p and let CSS upscale: the visuals are soft glows anyway,
+// and a 4K canvas redrawn every frame kills the framerate.
 let W, H, DPR;
+const bgc = document.createElement("canvas"), bgx = bgc.getContext("2d");
 function resize() {
-  DPR = Math.min(2, devicePixelRatio || 1);
-  W = cv.width = innerWidth * DPR; H = cv.height = innerHeight * DPR;
+  DPR = Math.min(devicePixelRatio || 1, 1920 / innerWidth, 1080 / innerHeight);
+  W = cv.width = Math.round(innerWidth * DPR); H = cv.height = Math.round(innerHeight * DPR);
+  bgc.width = W; bgc.height = H;
 }
 addEventListener("resize", resize); resize();
+let bgCol = "";
+function drawBg(cx, cy) {  // static background, redrawn only when the color changes
+  const key = col.map(v => v | 0).join() + W;
+  if (key === bgCol) return;
+  bgCol = key;
+  const bg = bgx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(W, H) * 0.75);
+  bg.addColorStop(0, rgba(0.12));
+  bg.addColorStop(0.35, "rgba(4,10,20,1)");
+  bg.addColorStop(1, "#010205");
+  bgx.fillStyle = bg; bgx.fillRect(0, 0, W, H);
+  const step = 46 * DPR;
+  bgx.fillStyle = rgba(0.07);
+  for (let x = (cx % step); x < W; x += step)
+    for (let y = (cy % step); y < H; y += step) bgx.fillRect(x, y, Math.max(1, DPR * 1.2), Math.max(1, DPR * 1.2));
+}
+let fps = 0, frames = 0, fpsT = performance.now();
 
 // ---------- state ----------
 const PALETTE = {
@@ -123,19 +144,12 @@ function frame(now) {
 
   const cx = W / 2, cy = H / 2 - H * 0.04, R = Math.min(W, H) * 0.14;
 
-  // background
+  // background (cached)
   g.globalCompositeOperation = "source-over";
-  const bg = g.createRadialGradient(cx, cy, 0, cx, cy, Math.max(W, H) * 0.75);
-  bg.addColorStop(0, rgba(0.10 + energy * 0.08));
-  bg.addColorStop(0.35, "rgba(4,10,20,1)");
-  bg.addColorStop(1, "#010205");
-  g.fillStyle = bg; g.fillRect(0, 0, W, H);
-
-  // dot grid
-  const step = 46 * DPR;
-  g.fillStyle = rgba(0.07);
-  for (let x = (cx % step); x < W; x += step)
-    for (let y = (cy % step); y < H; y += step) g.fillRect(x, y, DPR * 1.2, DPR * 1.2);
+  drawBg(cx, cy);
+  g.drawImage(bgc, 0, 0);
+  if (++frames, now - fpsT > 500) { fps = Math.round(frames * 1000 / (now - fpsT)); frames = 0; fpsT = now;
+    $("fps").textContent = `${fps} FPS · ${W}×${H}`; }
 
   // scanline sweep
   const sy = ((t * 0.08) % 1) * H;
@@ -155,13 +169,14 @@ function frame(now) {
   if (think > 0.01) {
     for (let k = 0; k < 3; k++) {
       const a0 = t * (2.2 + k * 0.7) * (k % 2 ? -1 : 1) + k * 2.1;
+      const a1 = a0 + 1.1 + 0.4 * Math.sin(t * 3 + k), rk = R * (1.32 + k * 0.13);
+      g.strokeStyle = rgba(0.12 * think); g.lineWidth = 10 * DPR;
+      g.beginPath(); g.arc(cx, cy, rk, a0, a1); g.stroke();
       g.strokeStyle = rgba(0.7 * think); g.lineWidth = 2.2 * DPR;
-      g.shadowColor = rgba(1); g.shadowBlur = 18 * DPR;
-      g.beginPath(); g.arc(cx, cy, R * (1.32 + k * 0.13), a0, a0 + 1.1 + 0.4 * Math.sin(t * 3 + k)); g.stroke();
+      g.beginPath(); g.arc(cx, cy, rk, a0, a1); g.stroke();
       const dx = cx + Math.cos(a0) * R * (1.32 + k * 0.13), dy = cy + Math.sin(a0) * R * (1.32 + k * 0.13);
       g.fillStyle = rgba(think); g.beginPath(); g.arc(dx, dy, 3 * DPR, 0, 7); g.fill();
     }
-    g.shadowBlur = 0;
   }
 
   // radial spectrum
@@ -198,12 +213,10 @@ function frame(now) {
   for (let L = 0; L < 6; L++) {
     const amp = (0.025 + energy * 0.22) * (1 - L * 0.1);
     const base = R * (0.62 + L * 0.075 + level * 0.12);
-    g.strokeStyle = rgba(0.18 + 0.5 * (1 - L / 6) * (0.4 + energy));
-    g.lineWidth = (L === 0 ? 2.2 : 1.2) * DPR;
-    g.shadowColor = rgba(0.9); g.shadowBlur = (L === 0 ? 22 : 8) * DPR;
+    const alpha = 0.18 + 0.5 * (1 - L / 6) * (0.4 + energy);
     g.beginPath();
-    for (let i = 0; i <= 180; i++) {
-      const a = (i / 180) * Math.PI * 2;
+    for (let i = 0; i <= 120; i++) {
+      const a = (i / 120) * Math.PI * 2;
       const b = bands[(i * 7 + L * 5) % 32] || 0;
       const d = Math.sin(a * 3 + t * (1.1 + L * 0.3)) * 0.5
               + Math.sin(a * 5 - t * (1.7 + L * 0.2) + L) * 0.3
@@ -212,9 +225,10 @@ function frame(now) {
       const x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r;
       i ? g.lineTo(x, y) : g.moveTo(x, y);
     }
-    g.closePath(); g.stroke();
+    g.closePath();
+    if (L === 0) { g.strokeStyle = rgba(alpha * 0.25); g.lineWidth = 9 * DPR; g.stroke(); }
+    g.strokeStyle = rgba(alpha); g.lineWidth = (L === 0 ? 2.2 : 1.2) * DPR; g.stroke();
   }
-  g.shadowBlur = 0;
 
   // bright center
   const cc = g.createRadialGradient(cx, cy, 0, cx, cy, R * 0.5);
