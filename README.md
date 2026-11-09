@@ -77,3 +77,7 @@ the work, not just the voice.
       menu entry, a keyboard shortcut, and the voice command "start over". Nova's memory in `memory/`
       must survive it. Touches app.py, tray.py and face/shell.qml, so wait until the other agent
       working on those files is done.
+- [ ] Conversation history archive: save a small readable text transcript of each Nova conversation
+      in a `history/` folder in this repo (gitignored, it is personal). Archive the old one when
+      starting a new conversation ("start over"), instead of losing it. The raw Claude session
+      files stay in `~/.claude/projects/`.
