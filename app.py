@@ -11,6 +11,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 from aiohttp import WSMsgType, web
@@ -25,6 +26,8 @@ SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
 
 
 SOCK = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "nova.sock"
+STATE = Path.home() / ".cache" / "nova" / "state.json"  # carried across self-restarts
+RESUMED = bool(os.environ.get("NOVA_RESUMED"))
 
 
 class Markers:
@@ -64,10 +67,13 @@ class Nova:
         self.mic = Mic()
         print("loading ears…", flush=True)
         self.ears = Ears(CFG["whisper_model"], CFG["language"])
-        self.brain = make_brain(CFG, BASE)
+        state = {}
+        if RESUMED and STATE.exists():
+            state = json.loads(STATE.read_text())
+        self.brain = make_brain(CFG, BASE, resume=state.get("session_id"))
         self.clients: set[web.WebSocketResponse] = set()
         self.faces: set[asyncio.StreamWriter] = set()  # Quickshell face(s) on the Unix socket
-        self.mode = "full"
+        self.mode = state.get("mode", "full")
         self.quit = asyncio.Event()
         self.tray = Tray(self, CFG["name"])
         self.state = "idle"
@@ -192,6 +198,8 @@ class Nova:
         print("action:", action, flush=True)
         if action in ("mini", "full"):
             await self.set_mode(action)
+        elif action == "restart":
+            asyncio.create_task(self.restart())
         elif action.startswith("open:"):
             target = action[5:].strip()
             if target.startswith(("http://", "https://")) or Path(target).expanduser().exists():
@@ -200,8 +208,53 @@ class Nova:
                                  start_new_session=True, env=clean_env())
                 await self.set_mode("mini")
 
+    # ---------- Self-restart ----------
+    async def restart(self):
+        """Restart with new code: check it first, keep the conversation, come back."""
+        if self.turn and not self.turn.done():
+            await asyncio.wait({self.turn})  # let her finish what she is saying
+        while self.player.busy:
+            await asyncio.sleep(0.1)
+        problems = []
+        check = subprocess.run(
+            [sys.executable, "-m", "py_compile", *[str(f) for f in BASE.glob("*.py")]],
+            capture_output=True, text=True)
+        if check.returncode:
+            problems.append(check.stderr.strip()[-1500:])
+        try:
+            json.loads((BASE / "config.json").read_text())
+        except ValueError as e:
+            problems.append(f"config.json is not valid JSON: {e}")
+        if problems:
+            print("restart cancelled:", problems, flush=True)
+            self.turn = asyncio.create_task(self.converse(system=True, typed=(
+                "[system] Restart cancelled, the pre-restart check failed:\n"
+                + "\n".join(problems) + "\nYou are still running the old code. Fix it, "
+                "then restart again.")))
+            return
+        STATE.parent.mkdir(parents=True, exist_ok=True)
+        STATE.write_text(json.dumps({"session_id": self.brain.session_id, "mode": self.mode}))
+        log = BASE / "nova.log"
+        subprocess.Popen(
+            ["sh", "-c", f'sleep 1; "{BASE}/run.sh" >> "{log}" 2>&1 || '
+                         f'notify-send "Nova" "Restart failed, see {log}"'],
+            env={**clean_env(), "NOVA_RESUMED": "1"}, start_new_session=True,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        print("restarting…", flush=True)
+        await self.handle({"t": "quit"})
+
+    async def greet_after_restart(self):
+        for _ in range(60):  # wait for the face to connect
+            if self.faces or self.clients:
+                break
+            await asyncio.sleep(0.5)
+        await asyncio.sleep(1)
+        self.turn = asyncio.create_task(self.converse(system=True, typed=(
+            f"[system] You just restarted yourself with your new code. Tell {CFG['user']} "
+            "in one short sentence that you are back.")))
+
     # ---------- One conversation turn ----------
-    async def converse(self, audio=None, typed=None):
+    async def converse(self, audio=None, typed=None, system=False):
         loop = asyncio.get_running_loop()
         self.working = False
         try:
@@ -211,8 +264,9 @@ class Nova:
                 text, lang = await loop.run_in_executor(None, self.ears.transcribe, audio)
             if not text:
                 return
-            lang = lang if lang in CFG["voices"] else "en"
-            await self.send(t="user", text=text)
+            lang = CFG.get("voice_lang") or (lang if lang in CFG["voices"] else "en")
+            if not system:  # system notes (restart results) are not shown as user speech
+                await self.send(t="user", text=text)
             await self.send(t="ai_start")
 
             sentences: asyncio.Queue = asyncio.Queue()
@@ -367,7 +421,11 @@ async def main():
     face_server = await asyncio.start_unix_server(nova.face_conn, path=str(SOCK))
     os.chmod(SOCK, 0o600)
 
+    sock_ino = SOCK.stat().st_ino
+
     window = None if os.environ.get("NOVA_NO_WINDOW") else open_window(url)
+    if RESUMED:
+        asyncio.create_task(nova.greet_after_restart())
     try:
         # closing the face (or Ctrl+Q / POST /api/quit) shuts Nova down
         while not nova.quit.is_set() and (window is None or window.poll() is None):
@@ -380,7 +438,8 @@ async def main():
             await asyncio.sleep(0.5)  # let the face quit by itself first
             window.terminate()
         face_server.close()
-        SOCK.unlink(missing_ok=True)
+        if SOCK.exists() and SOCK.stat().st_ino == sock_ino:  # not a newer Nova's socket
+            SOCK.unlink()
         await nova.brain.close()
         await runner.cleanup()
 

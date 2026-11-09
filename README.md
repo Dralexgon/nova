@@ -20,6 +20,15 @@ Controls:
 - She can shrink herself, come back, or open files/URLs to show you (`[[mini]]`, `[[full]]`,
   `[[open:…]]` markers in her replies)
 
+## Self-modification
+Nova knows where her source is and can edit it (with `"access": "home"`). After changing
+Python files or `config.json`, she commits and writes `[[restart]]`: the backend checks the
+Python files compile and the config parses (if not, she stays up and is told the error),
+saves her Claude session and window mode to `~/.cache/nova/state.json`, starts a new Nova,
+and quits. The new one resumes the same conversation and says she is back. If the new
+one fails to start, a desktop notification points to `nova.log`. QML changes in `face/`
+reload live without a restart.
+
 ## Architecture
 `app.py` is the backend (ears, brain, voice). Faces are separate clients:
 - `face/` (Quickshell) talks JSON lines over `$XDG_RUNTIME_DIR/nova.sock`

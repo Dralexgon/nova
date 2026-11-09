@@ -9,6 +9,7 @@
   "project_dir": "~/dev/sandbox/nova-lab",
   "whisper_model": "small",
   "language": "auto",
+  "voice_lang": "en",
   "voices": {
     "en": {
       "voice": "af_heart",

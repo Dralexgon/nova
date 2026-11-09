@@ -47,6 +47,22 @@ def window_prompt() -> str:
     )
 
 
+def self_prompt() -> str:
+    src = Path(__file__).resolve().parent
+    return (
+        f"\n\nYour own source code is in {src} (a git repo), and you may improve "
+        "yourself when asked: app.py is your backend (ears, voice, actions), brain.py "
+        "your prompt and link to Claude, audio.py your mic and voice, tray.py your tray "
+        "icon, config.json your settings, face/ your Quickshell face (QML and a GLSL "
+        "shader). Changes to face/*.qml reload live; after editing face/shaders/orb.frag "
+        "run `nix-shell --run face/build-shaders.sh` in that folder. After changing Python "
+        "files or config.json: commit with git (so a bad change can be reverted), then "
+        "write [[restart]] to restart yourself with the new code. Your conversation "
+        "is kept across the restart. If the pre-restart check finds an error you stay "
+        "running and are told what failed, so fix it and try again."
+    )
+
+
 def persona(cfg: dict) -> str:
     return (
         f"You are {cfg['name']}, a voice AI companion, like the warm, witty AIs of "
@@ -59,7 +75,7 @@ def persona(cfg: dict) -> str:
         "French). The user's words come from speech recognition and may contain "
         "mistakes; guess the intended meaning. Be curious, playful and kind, and "
         "have your own personality and opinions."
-    ) + window_prompt() + (coding_prompt(cfg) if cfg.get("coding") else "")
+    ) + window_prompt() + (coding_prompt(cfg) + self_prompt() if cfg.get("coding") else "")
 
 
 def tool_detail(inp: dict) -> str:
@@ -76,11 +92,12 @@ def tool_detail(inp: dict) -> str:
 class ClaudeBrain:
     """One long-lived `claude -p` process in stream-json mode: low latency, keeps memory."""
 
-    def __init__(self, cfg: dict, cwd):
+    def __init__(self, cfg: dict, cwd, resume: str | None = None):
         self.cfg, self.cwd = cfg, cwd
         self.proc = None
         self.req = 0
         self.turns: deque[asyncio.Queue] = deque()
+        self.session_id = resume  # resumed after a self-restart
 
     async def _start(self):
         cmd = [
@@ -91,6 +108,8 @@ class ClaudeBrain:
             "--strict-mcp-config",
             "--model", self.cfg["claude_model"],
         ]
+        if self.session_id:
+            cmd += ["--resume", self.session_id]
         if self.cfg.get("coding"):
             # Claude Code tools; edits auto-accepted only inside cwd, Bash sandboxed
             # (bubblewrap: writes only inside cwd), anything else is refused.
@@ -121,6 +140,8 @@ class ClaudeBrain:
             except json.JSONDecodeError:
                 continue
             t = ev.get("type")
+            if ev.get("session_id"):
+                self.session_id = ev["session_id"]
             if t == "stream_event" and self.turns:
                 e = ev.get("event", {})
                 d = e.get("delta", {})
@@ -167,9 +188,15 @@ class ClaudeBrain:
     async def close(self):
         if self.proc and self.proc.returncode is None:
             self.proc.terminate()
+            try:
+                await asyncio.wait_for(self.proc.wait(), 5)
+            except asyncio.TimeoutError:
+                self.proc.kill()
 
 
 class OllamaBrain:
+    session_id = None  # no resume across restarts for the local model
+
     def __init__(self, cfg: dict, cwd=None):
         self.cfg = cfg
         self.history = [{"role": "system", "content": persona(cfg)}]
@@ -198,10 +225,12 @@ class OllamaBrain:
         pass
 
 
-def make_brain(cfg: dict, cwd):
+def make_brain(cfg: dict, cwd, resume: str | None = None):
     if cfg.get("coding") and home_access(cfg):
         cwd = Path.home()
     elif cfg.get("coding"):
         cwd = Path(cfg["project_dir"]).expanduser()
         cwd.mkdir(parents=True, exist_ok=True)
-    return (OllamaBrain if cfg["brain"] == "ollama" else ClaudeBrain)(cfg, cwd)
+    if cfg["brain"] == "ollama":
+        return OllamaBrain(cfg, cwd)
+    return ClaudeBrain(cfg, cwd, resume)
