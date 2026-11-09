@@ -20,6 +20,6 @@
       "speed": 1.0
     }
   },
-  "window": "app",
+  "window": "quickshell",
   "port": 8765
 }

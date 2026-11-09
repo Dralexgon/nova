@@ -2,3 +2,5 @@
 models/
 __pycache__/
 *.log
+nova.log
+face.log

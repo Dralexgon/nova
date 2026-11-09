@@ -6,20 +6,28 @@ out loud while a reactive orb shows her listening, thinking and speaking.
 - Ears: faster-whisper (`small`, CPU)
 - Brain: Claude via the Claude Code CLI login (`claude -p`, no tools), or local Ollama
 - Voice: Kokoro-82M (`af_heart` English, `ff_siwis` French)
-- Face: full-screen canvas in a dedicated Firefox kiosk window
+- Face: Quickshell overlay (`face/`): a GPU shader orb on a Wayland layer surface, full screen or a
+  floating mini orb; the old web page (`web/`) still works in a browser at http://127.0.0.1:8765
 
 ## Run
     ./run.sh
 
 Controls:
-- `SUPER + A`: open Nova, then switch her between full screen and a mini orb (top right, pinned)
+- `SUPER + A`: open Nova, then switch between full screen and the mini orb (top right)
 - `SUPER + Space`: talk from anywhere (press to listen, press again to send)
-- In her window: hold Space (or the mouse) to talk, Esc to stop her
-- Close the window (SUPER + Q) to quit
-- She can shrink herself, come back, or open files/URLs to show you (`[[mini]]`, `[[full]]`, `[[open:…]]` markers)
+- Full screen: hold Space to talk, Esc to stop her (or go mini when she is idle), Ctrl+Q to quit
+- Mini orb: hold the mouse on it to talk, double-click to go full screen; the rest is click-through
+- She can shrink herself, come back, or open files/URLs to show you (`[[mini]]`, `[[full]]`,
+  `[[open:…]]` markers in her replies)
 
-The window modes live in `~/dotfiles/config/caelestia/hypr-user.lua` (`nova_mode`), and
-the global talk key calls `POST http://127.0.0.1:8765/api/talk`.
+## Architecture
+`app.py` is the backend (ears, brain, voice). Faces are separate clients:
+- `face/` (Quickshell) talks JSON lines over `$XDG_RUNTIME_DIR/nova.sock`
+- `web/` (browser) talks the same messages over `ws://127.0.0.1:8765/ws`
+- HTTP: `POST /api/{talk,stop,toggle,mini,full,quit}` (used by the Hyprland binds)
+
+Shaders: edit `face/shaders/orb.frag`, then `nix-shell --run face/build-shaders.sh`
+(Quickshell reloads it live).
 
 ## Coding
 With `"coding": true`, Nova has the normal Claude Code tools in `project_dir`
@@ -33,7 +41,8 @@ the work, not just the voice.
 - `voices`: Kokoro voice per language
 - `whisper_model`: `small` (default), `base` (faster), `medium` (more accurate)
 - `coding`, `project_dir`: see Coding
-- `window`: `app` (borderless, managed by Hyprland), `kiosk`, or `none` (just print the URL)
+- `window`: `quickshell` (default), `app` / `kiosk` (Firefox + web face), or `none`
 
 ## TODO
-- [ ] VR space where I can use Nova like Jarvis from Iron Man
+- [ ] VR space where I can use Nova like Jarvis from Iron Man (a separate app in this repo, e.g. `vr/`,
+      as another face of the same backend)

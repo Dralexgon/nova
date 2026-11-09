@@ -1,0 +1,231 @@
+//@ pragma UseQApplication
+// Nova's face: a Wayland overlay (layer shell) driven by the Python backend over a Unix socket.
+// Full mode: full-screen HUD that takes the keyboard. Mini mode: a floating orb in the
+// top right corner, transparent around it, that never steals focus.
+import QtQuick
+import Quickshell
+import Quickshell.Io
+import Quickshell.Wayland
+
+ShellRoot {
+    id: root
+
+    property string mode: "full"
+    property string state: "idle"
+    property string name: "NOVA"
+    property string sys: "LINK · CONNECTING"
+    property string you: ""
+    property string ai: ""
+    property string tool: ""
+    property string err: ""
+    property real lastTalk: Date.now()
+    readonly property bool mini: mode === "mini"
+    readonly property var labels: ({ idle: "STANDBY", listening: "LISTENING", thinking: "PROCESSING",
+                                     working: "WORKING", speaking: "SPEAKING" })
+    readonly property string mono: "JetBrains Mono"
+
+    property bool quiet: false  // subtitles fade out after a quiet while
+
+    function alpha(c, a) { return Qt.rgba(c.r, c.g, c.b, a); }
+
+    Timer {
+        running: true; repeat: true; interval: 500
+        onTriggered: root.quiet = root.state === "idle" && Date.now() - root.lastTalk > 9000
+    }
+
+    function send(msg) {
+        if (link.connected) {
+            link.write(JSON.stringify(msg) + "\n");
+            link.flush();
+        }
+    }
+
+    function handle(m) {
+        switch (m.t) {
+        case "hello":
+            name = m.name.toUpperCase();
+            sys = "ONLINE · CORE " + m.brain.toUpperCase() + (m.coding ? " · CODE" : "");
+            state = m.state;
+            if (m.mode) mode = m.mode;
+            break;
+        case "state":
+            state = m.v;
+            if (m.v !== "idle") lastTalk = Date.now();
+            if (m.v === "idle" || m.v === "listening") tool = "";
+            break;
+        case "level":
+            orb.targetLevel = m.v;
+            orb.targetBands = m.b || [];
+            break;
+        case "user": you = m.text; ai = ""; break;
+        case "ai_start": ai = ""; break;
+        case "ai": ai += m.text; lastTalk = Date.now(); break;
+        case "tool": tool = "› " + m.name.toUpperCase() + "  " + (m.detail || ""); break;
+        case "mode": mode = m.v; break;
+        case "error": err = "ERR · " + m.text; break;
+        case "quit": Qt.quit(); break;
+        }
+    }
+
+    Socket {
+        id: link
+        path: (Quickshell.env("XDG_RUNTIME_DIR") || "/tmp") + "/nova.sock"
+        connected: true
+        parser: SplitParser {
+            onRead: line => {
+                try { root.handle(JSON.parse(line)); } catch (e) { console.warn("bad message", line); }
+            }
+        }
+        onConnectedChanged: {
+            if (!connected) { root.sys = "LINK · LOST"; retry.start(); }
+        }
+    }
+    Timer { id: retry; interval: 1000; onTriggered: link.connected = true }
+
+    PanelWindow {
+        id: win
+
+        WlrLayershell.namespace: "nova"
+        WlrLayershell.layer: WlrLayer.Overlay
+        WlrLayershell.keyboardFocus: root.mini ? WlrKeyboardFocus.None : WlrKeyboardFocus.Exclusive
+        exclusionMode: ExclusionMode.Ignore
+
+        anchors { top: true; right: true; left: !root.mini; bottom: !root.mini }
+        margins { top: root.mini ? 24 : 0; right: root.mini ? 24 : 0 }
+        implicitWidth: 300
+        implicitHeight: 300
+        color: "transparent"
+
+        // in mini mode only the orb itself takes clicks; the rest is click-through
+        mask: root.mini ? miniRegion : null
+        Region { id: miniRegion; item: hit; shape: RegionShape.Ellipse }
+
+        // full-mode backdrop
+        Rectangle {
+            anchors.fill: parent
+            opacity: root.mini ? 0 : 1
+            Behavior on opacity { NumberAnimation { duration: 250 } }
+            gradient: Gradient {
+                GradientStop { position: 0; color: "#f2050b16" }
+                GradientStop { position: 1; color: "#f8010205" }
+            }
+        }
+
+        Orb {
+            id: orb
+            mood: root.state
+            anchors.fill: parent
+            anchors.bottomMargin: root.mini ? 26 : 0
+            orbRadius: root.mini ? 0.2 : 0.14
+        }
+
+        Item {
+            id: hit
+            width: Math.min(orb.width, orb.height) * 0.9
+            height: width
+            anchors.centerIn: orb
+        }
+
+        // ---- input
+        Item {
+            id: keys
+            anchors.fill: parent
+            focus: true
+            Keys.onPressed: e => {
+                if (e.isAutoRepeat) return;
+                if (e.key === Qt.Key_Space) root.send({ t: "ptt", down: true });
+                else if (e.key === Qt.Key_Escape) root.state === "idle" ? root.send({ t: "mode", v: "mini" })
+                                                                        : root.send({ t: "stop" });
+                else if (e.key === Qt.Key_Q && (e.modifiers & Qt.ControlModifier)) root.send({ t: "quit" });
+                e.accepted = true;
+            }
+            Keys.onReleased: e => {
+                if (!e.isAutoRepeat && e.key === Qt.Key_Space) root.send({ t: "ptt", down: false });
+            }
+        }
+        MouseArea {
+            anchors.fill: hit
+            onPressed: root.send({ t: "ptt", down: true })
+            onReleased: root.send({ t: "ptt", down: false })
+            onDoubleClicked: root.send({ t: "mode", v: root.mini ? "full" : "mini" })
+        }
+
+        // ---- HUD (full mode)
+        Item {
+            anchors.fill: parent
+            visible: !root.mini
+
+            Column {
+                x: 34; y: 28; spacing: 6
+                Text { text: root.name; color: root.alpha(orb.tint, 0.95); font { family: root.mono; pixelSize: 22; letterSpacing: 11 } }
+                Text { text: root.sys; color: root.alpha(orb.tint, 0.55); font { family: root.mono; pixelSize: 11; letterSpacing: 3 } }
+            }
+            Column {
+                anchors { right: parent.right; rightMargin: 34; top: parent.top; topMargin: 28 }
+                spacing: 6
+                Text {
+                    id: clock
+                    anchors.right: parent.right
+                    color: root.alpha(orb.tint, 0.55); font { family: root.mono; pixelSize: 11; letterSpacing: 3 }
+                    Timer {
+                        running: true; repeat: true; interval: 1000; triggeredOnStart: true
+                        onTriggered: clock.text = Qt.formatDateTime(new Date(), "hh:mm:ss · yyyy-MM-dd")
+                    }
+                }
+                Repeater {
+                    model: ["HOLD SPACE · TALK", "ESC · SILENCE / MINI", "CTRL+Q · QUIT"]
+                    Text { anchors.right: parent.right; text: modelData; color: root.alpha(orb.tint, 0.45)
+                           font { family: root.mono; pixelSize: 11; letterSpacing: 3 } }
+                }
+            }
+
+            Text {
+                id: status
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: parent.height / 2 + Math.min(parent.width, parent.height) * 0.31
+                text: root.labels[root.state] || root.state.toUpperCase()
+                color: root.alpha(orb.tint, 0.8); font { family: root.mono; pixelSize: 13; letterSpacing: 8 }
+            }
+            Text {
+                anchors { horizontalCenter: parent.horizontalCenter; top: status.bottom; topMargin: 10 }
+                text: root.tool; color: root.alpha(orb.tint, 0.5)
+                font { family: root.mono; pixelSize: 11; letterSpacing: 2 }
+            }
+
+            Column {
+                id: subs
+                anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: parent.height * 0.07 }
+                width: Math.min(980, parent.width * 0.86)
+                spacing: 10
+                opacity: root.quiet ? 0 : 1
+                Behavior on opacity { NumberAnimation { duration: 1200 } }
+
+                Text {
+                    width: parent.width; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap
+                    text: root.you ? "› " + root.you : ""
+                    color: "#73c8d7e6"; font.pixelSize: 17
+                }
+                Text {
+                    width: parent.width; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap
+                    maximumLineCount: 3; elide: Text.ElideLeft
+                    text: root.ai
+                    color: "#f2e1f5ff"; font { pixelSize: 26; weight: Font.Medium }
+                    style: Text.Raised; styleColor: root.alpha(orb.tint, 0.35)
+                }
+            }
+            Text {
+                anchors { left: parent.left; leftMargin: 34; bottom: parent.bottom; bottomMargin: 18 }
+                text: root.err; color: "#ff7a8a"; font { family: root.mono; pixelSize: 11 }
+            }
+        }
+
+        // ---- mini mode status
+        Text {
+            visible: root.mini
+            anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 6 }
+            text: root.labels[root.state] || ""
+            color: root.alpha(orb.tint, 0.85); font { family: root.mono; pixelSize: 9; letterSpacing: 4 }
+            style: Text.Outline; styleColor: "#aa000000"
+        }
+    }
+}

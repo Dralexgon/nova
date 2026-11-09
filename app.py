@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Nova: hold Space, talk, and a sci-fi AI answers out loud."""
+"""Nova: hold Space, talk, and a sci-fi AI answers out loud.
+
+Backend: mic + Whisper, Claude (or Ollama), Kokoro voice. Faces connect to it:
+the Quickshell overlay (face/) over a Unix socket, or the web page (web/) over a WebSocket.
+"""
 
 import asyncio
 import json
@@ -19,11 +23,7 @@ CFG = json.loads((BASE / "config.json").read_text())
 SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
 
 
-def hypr(lua: str):
-    """Run Lua in Hyprland (window functions live in ~/.config/caelestia/hypr-user.lua)."""
-    if shutil.which("hyprctl"):
-        subprocess.Popen(["hyprctl", "eval", lua],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+SOCK = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "nova.sock"
 
 
 class Markers:
@@ -65,6 +65,9 @@ class Nova:
         self.ears = Ears(CFG["whisper_model"], CFG["language"])
         self.brain = make_brain(CFG, BASE)
         self.clients: set[web.WebSocketResponse] = set()
+        self.faces: set[asyncio.StreamWriter] = set()  # Quickshell face(s) on the Unix socket
+        self.mode = "full"
+        self.quit = asyncio.Event()
         self.state = "idle"
         self.listening = False
         self.working = False
@@ -78,6 +81,52 @@ class Nova:
                 await ws.send_str(data)
             except ConnectionError:
                 self.clients.discard(ws)
+        for w in list(self.faces):
+            try:
+                w.write(data.encode() + b"\n")
+                await w.drain()
+            except (ConnectionError, RuntimeError):
+                self.faces.discard(w)
+
+    async def set_mode(self, mode: str):
+        if mode == "toggle":
+            mode = "full" if self.mode == "mini" else "mini"
+        if mode in ("full", "mini"):
+            self.mode = mode
+            await self.send(t="mode", v=mode)
+
+    def hello(self) -> dict:
+        return {"t": "hello", "name": CFG["name"], "state": self.state, "mode": self.mode,
+                "brain": CFG["brain"], "coding": bool(CFG.get("coding"))}
+
+    async def handle(self, m: dict):
+        """Messages from any face (Quickshell socket or web page)."""
+        t = m.get("t")
+        if t == "ptt":
+            await self.ptt(bool(m.get("down")))
+        elif t == "text" and m.get("text", "").strip():  # debug / typing
+            await self.interrupt()
+            self.turn = asyncio.create_task(self.converse(typed=m["text"]))
+        elif t == "stop":
+            await self.interrupt()
+        elif t == "mode":
+            await self.set_mode(m.get("v", "toggle"))
+        elif t == "quit":
+            await self.interrupt()
+            await self.send(t="quit")
+            self.quit.set()
+
+    async def face_conn(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
+        self.faces.add(writer)
+        writer.write(json.dumps(self.hello()).encode() + b"\n")
+        try:
+            async for line in reader:
+                try:
+                    await self.handle(json.loads(line))
+                except json.JSONDecodeError:
+                    pass
+        finally:
+            self.faces.discard(writer)
 
     def current_state(self) -> str:
         if self.listening:
@@ -95,7 +144,7 @@ class Nova:
             if s != self.state:
                 self.state = s
                 await self.send(t="state", v=s)
-            if not self.clients:
+            if not self.clients and not self.faces:
                 continue
             if s == "listening":
                 level, bands = self.mic.meter()
@@ -127,17 +176,17 @@ class Nova:
         self.player.clear()
 
     # ---------- Actions from [[markers]] ----------
-    def act(self, action: str):
+    async def act(self, action: str):
         print("action:", action, flush=True)
         if action in ("mini", "full"):
-            hypr(f'nova_mode("{action}")')
+            await self.set_mode(action)
         elif action.startswith("open:"):
             target = action[5:].strip()
             if target.startswith(("http://", "https://")) or Path(target).expanduser().exists():
                 subprocess.Popen(["xdg-open", os.path.expanduser(target)],
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                 start_new_session=True)
-                hypr('nova_mode("mini")')
+                                 start_new_session=True, env=clean_env())
+                await self.set_mode("mini")
 
     # ---------- One conversation turn ----------
     async def converse(self, audio=None, typed=None):
@@ -177,7 +226,7 @@ class Nova:
                     self.working = False
                     delta, actions = markers.feed(ev)
                     for a in actions:
-                        self.act(a)
+                        await self.act(a)
                     if not delta:
                         continue
                     await self.send(t="ai", text=delta)
@@ -219,32 +268,25 @@ class Nova:
         ws = web.WebSocketResponse(heartbeat=20)
         await ws.prepare(request)
         self.clients.add(ws)
-        await ws.send_str(json.dumps({"t": "hello", "name": CFG["name"], "state": self.state,
-                                      "brain": CFG["brain"], "coding": bool(CFG.get("coding"))}))
+        await ws.send_str(json.dumps(self.hello()))
         async for msg in ws:
-            if msg.type != WSMsgType.TEXT:
-                continue
-            m = json.loads(msg.data)
-            if m.get("t") == "ptt":
-                await self.ptt(bool(m.get("down")))
-            elif m.get("t") == "text" and m.get("text", "").strip():  # debug / typing
-                await self.interrupt()
-                self.turn = asyncio.create_task(self.converse(typed=m["text"]))
-            elif m.get("t") == "stop":
-                await self.interrupt()
+            if msg.type == WSMsgType.TEXT:
+                await self.handle(json.loads(msg.data))
         self.clients.discard(ws)
         return ws
 
     async def api(self, request):
-        """Global shortcuts: POST /api/talk (toggle listening), /api/stop."""
+        """Global shortcuts: POST /api/{talk,stop,toggle,mini,full,quit}."""
         cmd = request.match_info["cmd"]
         if cmd == "talk":
             await self.ptt(not self.listening)
-        elif cmd == "stop":
-            await self.interrupt()
+        elif cmd in ("stop", "quit"):
+            await self.handle({"t": cmd})
+        elif cmd in ("toggle", "mini", "full"):
+            await self.set_mode(cmd)
         else:
             raise web.HTTPNotFound()
-        return web.json_response({"state": self.current_state()})
+        return web.json_response({"state": self.current_state(), "mode": self.mode})
 
 
 FIREFOX_PREFS = """
@@ -266,8 +308,19 @@ USER_CHROME = """
 """
 
 
+def clean_env() -> dict:
+    """Environment for GUI children, without the nix-shell's library path."""
+    env = dict(os.environ)
+    env.pop("LD_LIBRARY_PATH", None)
+    return env
+
+
 def open_window(url: str):
-    mode = CFG.get("window", "app")
+    mode = CFG.get("window", "quickshell")
+    if mode == "quickshell" and shutil.which("qs"):
+        return subprocess.Popen(["qs", "-p", str(BASE / "face" / "shell.qml")],
+                                env=clean_env(), stdout=subprocess.DEVNULL,
+                                stderr=open(BASE / "face.log", "w"))
     if mode == "none" or not shutil.which("firefox"):
         print(f"open {url}", flush=True)
         return None
@@ -279,7 +332,8 @@ def open_window(url: str):
             "--profile", str(profile)]
     if mode == "kiosk":
         args.append("--kiosk")
-    return subprocess.Popen(args + [url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return subprocess.Popen(args + [url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            env=clean_env())
 
 
 async def main():
@@ -296,15 +350,24 @@ async def main():
     url = f"http://127.0.0.1:{port}/"
     print(f"{CFG['name']} online at {url}", flush=True)
     asyncio.create_task(nova.meter_loop())
+    SOCK.unlink(missing_ok=True)
+    face_server = await asyncio.start_unix_server(nova.face_conn, path=str(SOCK))
+    os.chmod(SOCK, 0o600)
 
     window = None if os.environ.get("NOVA_NO_WINDOW") else open_window(url)
     try:
-        if window:  # closing the window shuts Nova down
-            while window.poll() is None:
-                await asyncio.sleep(0.5)
-        else:
-            await asyncio.Event().wait()
+        # closing the face (or Ctrl+Q / POST /api/quit) shuts Nova down
+        while not nova.quit.is_set() and (window is None or window.poll() is None):
+            try:
+                await asyncio.wait_for(nova.quit.wait(), 0.5)
+            except asyncio.TimeoutError:
+                pass
     finally:
+        if window and window.poll() is None:
+            await asyncio.sleep(0.5)  # let the face quit by itself first
+            window.terminate()
+        face_server.close()
+        SOCK.unlink(missing_ok=True)
         await nova.brain.close()
         await runner.cleanup()
 
