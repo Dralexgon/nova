@@ -3,7 +3,7 @@
 Same design as nixcfg's tray (~/dotfiles/tools/nixcfg/tray.py), but running in the
 backend's own asyncio loop. The icon is a tiny orb drawn here, tinted by Nova's state.
 Clicking it switches Nova between full screen and the mini orb; its menu can also
-talk, stop, switch the theme or quit.
+talk, stop, start a new conversation, switch the theme or quit.
 """
 
 import asyncio
@@ -25,7 +25,7 @@ LABELS = {
 }
 
 # Menu item ids (0 is the root).
-SHOW, MINI, TALK, STOP, SEP, QUIT, THEME = 1, 2, 3, 4, 5, 6, 7
+SHOW, MINI, TALK, STOP, SEP, QUIT, THEME, NEW = 1, 2, 3, 4, 5, 6, 7, 8
 
 
 def orb_pixmap(size: int, rgb: tuple[int, int, int]) -> list:
@@ -125,6 +125,7 @@ class Menu(ServiceInterface):
             SHOW: {"label": Variant("s", f"Show {t.name}" if t.mode == "mini" else f"Shrink {t.name}")},
             TALK: {"label": Variant("s", "Send" if t.state == "listening" else "Talk")},
             STOP: {"label": Variant("s", "Stop"), "visible": Variant("b", busy and t.state != "listening")},
+            NEW: {"label": Variant("s", "New conversation")},
             THEME: {"label": Variant("s", "Follow desktop theme"),
                     "toggle-type": Variant("s", "checkmark"),
                     "toggle-state": Variant("i", 1 if t.follow_theme else 0)},
@@ -193,7 +194,7 @@ class Menu(ServiceInterface):
         return [self.revision, 0]
 
     def clicked(self, item: int) -> None:
-        action = {SHOW: "toggle", TALK: "talk", STOP: "stop", THEME: "theme", QUIT: "quit"}.get(item)
+        action = {SHOW: "toggle", TALK: "talk", STOP: "stop", NEW: "new", THEME: "theme", QUIT: "quit"}.get(item)
         if action:
             self.tray.do(action)
 

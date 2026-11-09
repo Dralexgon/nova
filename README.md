@@ -15,12 +15,30 @@ out loud while a reactive orb shows her listening, thinking and speaking.
 Controls:
 - `SUPER + A`: open Nova, then switch between full screen and the mini orb (top right)
 - `SUPER + Space`: talk from anywhere (press to listen, press again to send)
-- Full screen: hold Space to talk, Esc to stop her, M to go mini, T to switch theme, Ctrl+Q to quit
+- Full screen: hold Space to talk, Esc to stop her, M to go mini, T to switch theme, N for a new
+  conversation, Ctrl+Q to quit
 - Mini orb: hold the mouse on it to talk, double-click to go full screen; the rest is click-through
 - Subtitles: your words appear live while you talk (a quick draft, then the exact text when you
   release), and hers appear word by word in step with her voice, in full screen and under the mini orb
 - She can shrink herself, come back, or open files/URLs to show you (`[[mini]]`, `[[full]]`,
   `[[open:…]]` markers in her replies)
+- Greeting: when Nova starts she says a short hello on her own (a different one each time, in
+  her language, coloured by the time of day); after a self-restart she says she is back instead.
+  She waits for the face to connect (up to 30 s, then voice only) and skips it if you are already
+  talking. Super+A on a running Nova only toggles the window, so it never greets. All in `Nova.greet()`.
+- New conversation: tray menu "New conversation", N in full screen, `POST /api/new`, or say "start
+  over" (she writes `[[new-conversation]]`). It stops her, drops the Claude session (no resume; Ollama
+  forgets its messages), clears the subtitles and she says she starts fresh. Her `memory/` is kept.
+  Everything goes through `Nova.new_conversation()`.
+
+## History
+Each conversation is saved as a readable Markdown transcript in `history/` (gitignored, it is
+personal), one file per conversation named by its first line's time: `history/2026-11-09_2003.md`.
+`transcript.py` appends every line as it happens (your words, her full reply, her tools as one short
+note, system turns as a marked first line), so a crash loses nothing. A new conversation or a fresh
+launch starts a new file; the old one stays as the archive, ending with its Claude session id. A
+self-restart keeps writing to the same file (its name is saved in `state.json`). The raw Claude
+session files stay in `~/.claude/projects/`.
 
 ## Self-modification
 Nova knows where her source is and can edit it (with `"access": "home"`). After changing
@@ -48,7 +66,7 @@ saved as `follow_theme` in `config.json`.
 `app.py` is the backend (ears, brain, voice). Faces are separate clients:
 - `face/` (Quickshell) talks JSON lines over `$XDG_RUNTIME_DIR/nova.sock`
 - `web/` (browser) talks the same messages over `ws://127.0.0.1:8765/ws`
-- HTTP: `POST /api/{talk,stop,toggle,mini,full,quit,theme,theme-desktop,theme-default}` (the first ones are used by the Hyprland binds)
+- HTTP: `POST /api/{talk,stop,toggle,mini,full,new,quit,theme,theme-desktop,theme-default}` (the first ones are used by the Hyprland binds)
 
 Shaders: edit `face/shaders/orb.frag`, then `nix-shell --run face/build-shaders.sh`
 (Quickshell reloads it live).
@@ -68,16 +86,9 @@ the work, not just the voice.
 - `whisper_draft_model`: model for the live draft while you talk (`base`; `null` turns it off)
 - `coding`, `project_dir`: see Coding
 - `follow_theme`: follow the desktop colour scheme (default `true`, see Theme)
+- `greet`: say hello at startup (default `true`; the "I am back" after a self-restart stays)
 - `window`: `quickshell` (default), `app` / `kiosk` (Firefox + web face), or `none`
 
 ## TODO
 - [ ] VR space where I can use Nova like Jarvis from Iron Man (a separate app in this repo, e.g. `vr/`,
       as another face of the same backend)
-- [ ] New conversation on demand: start a fresh history (new Claude session, no resume) from a tray
-      menu entry, a keyboard shortcut, and the voice command "start over". Nova's memory in `memory/`
-      must survive it. Touches app.py, tray.py and face/shell.qml, so wait until the other agent
-      working on those files is done.
-- [ ] Conversation history archive: save a small readable text transcript of each Nova conversation
-      in a `history/` folder in this repo (gitignored, it is personal). Archive the old one when
-      starting a new conversation ("start over"), instead of losing it. The raw Claude session
-      files stay in `~/.claude/projects/`.

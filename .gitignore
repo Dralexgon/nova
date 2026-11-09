@@ -5,3 +5,4 @@ __pycache__/
 nova.log
 face.log
 memory/
+history/

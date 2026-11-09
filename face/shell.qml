@@ -76,6 +76,7 @@ ShellRoot {
         case "user_draft": you = m.text; youDraft = true; ai = ""; lastTalk = Date.now(); break;
         case "user": you = m.text; youDraft = false; ai = ""; break;
         case "ai_start": ai = ""; break;
+        case "clear": you = ""; youDraft = false; ai = ""; tool = ""; err = ""; break;  // new conversation
         case "ai_said": ai = m.text; lastTalk = Date.now(); break;  // in step with her voice
         case "tool": tool = "› " + m.name.toUpperCase() + "  " + (m.detail || ""); break;
         case "mode": mode = m.v; break;
@@ -155,6 +156,7 @@ ShellRoot {
                 else if (e.key === Qt.Key_Escape) root.send({ t: "stop" });
                 else if (e.key === Qt.Key_M) root.send({ t: "mode", v: "mini" });
                 else if (e.key === Qt.Key_T) root.send({ t: "theme", v: "toggle" });
+                else if (e.key === Qt.Key_N) root.send({ t: "new" });
                 else if (e.key === Qt.Key_Q && (e.modifiers & Qt.ControlModifier)) root.send({ t: "quit" });
                 e.accepted = true;
             }
@@ -192,7 +194,7 @@ ShellRoot {
                     }
                 }
                 Repeater {
-                    model: ["HOLD SPACE · TALK", "ESC · SILENCE", "M · MINI", "T · THEME", "CTRL+Q · QUIT"]
+                    model: ["HOLD SPACE · TALK", "ESC · SILENCE", "M · MINI", "T · THEME", "N · NEW CONVERSATION", "CTRL+Q · QUIT"]
                     Text { anchors.right: parent.right; text: modelData; color: root.alpha(orb.tint, 0.45)
                            font { family: root.mono; pixelSize: 11; letterSpacing: 3 } }
                 }

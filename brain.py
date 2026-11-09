@@ -44,8 +44,12 @@ def window_prompt() -> str:
         "you back full screen; [[open:TARGET]] opens a file, folder or URL (absolute path "
         "or https URL) for the user to see, and shrinks you automatically; [[theme:default]] "
         "gives you back your own cyan colours, [[theme:desktop]] makes you follow the desktop "
-        "colour scheme again. Use them when the user asks you to show something, to move "
-        "aside, to come back, or to change your colours."
+        "colour scheme again; [[new-conversation]] ends this conversation and starts a fresh "
+        "one with no history (your memory is kept). Use them when the user asks you "
+        "to show something, to move aside, to come back, or to change your colours. Use "
+        "[[new-conversation]] only when the user clearly asks to start over or for a new "
+        "conversation, in any language (e.g. \"start over\", \"on recommence\", \"nouvelle "
+        "conversation\"): write only the marker, you will greet them in the new one."
     )
 
 
@@ -157,6 +161,8 @@ class ClaudeBrain:
             except json.JSONDecodeError:
                 continue
             t = ev.get("type")
+            if proc is not self.proc:  # reset: this process is being dropped
+                break
             if ev.get("session_id"):
                 self.session_id = ev["session_id"]
             if t == "stream_event" and self.turns:
@@ -177,10 +183,13 @@ class ClaudeBrain:
                 if ev.get("is_error"):
                     q.put_nowait(" Sorry, my brain glitched for a second.")
                 q.put_nowait(None)
-        # process died: unblock anyone waiting
+        if proc is self.proc:  # process died: unblock anyone waiting
+            self._drop_turns()
+            self.proc = None
+
+    def _drop_turns(self):
         while self.turns:
             self.turns.popleft().put_nowait(None)
-        self.proc = None
 
     async def interrupt(self):
         """Stop the running turn for real (Claude stops working, not just talking)."""
@@ -202,13 +211,23 @@ class ClaudeBrain:
         while (delta := await q.get()) is not None:
             yield delta
 
+    async def reset(self):
+        """New conversation: drop the process and the session, the next ask starts fresh."""
+        proc, self.proc, self.session_id = self.proc, None, None
+        self._drop_turns()
+        await self._stop(proc)
+
     async def close(self):
-        if self.proc and self.proc.returncode is None:
-            self.proc.terminate()
+        await self._stop(self.proc)
+
+    @staticmethod
+    async def _stop(proc):
+        if proc and proc.returncode is None:
+            proc.terminate()
             try:
-                await asyncio.wait_for(self.proc.wait(), 5)
+                await asyncio.wait_for(proc.wait(), 5)
             except asyncio.TimeoutError:
-                self.proc.kill()
+                proc.kill()
 
 
 class OllamaBrain:
@@ -237,6 +256,10 @@ class OllamaBrain:
 
     async def interrupt(self):
         pass
+
+    async def reset(self):
+        """New conversation: forget the messages, keep the (re-read) persona."""
+        self.history = [{"role": "system", "content": persona(self.cfg)}]
 
     async def close(self):
         pass

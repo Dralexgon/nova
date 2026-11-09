@@ -43,7 +43,7 @@
 <body>
 <canvas id="c"></canvas>
 <div class="hud" id="tl"><b id="name">NOVA</b><span id="sys">LINK · CONNECTING</span></div>
-<div class="hud" id="tr"><span id="clock"></span><br><span>HOLD SPACE · TALK</span><br><span>ESC · SILENCE</span><br><span>T · THEME</span></div>
+<div class="hud" id="tr"><span id="clock"></span><br><span>HOLD SPACE · TALK</span><br><span>ESC · SILENCE</span><br><span>T · THEME</span><br><span>N · NEW CONVERSATION</span></div>
 <div class="hud" id="status">STANDBY</div>
 <div class="hud" id="tool"></div>
 <div id="subs"><div id="you"></div><div id="ai"><span id="aitext"></span></div></div>
@@ -131,6 +131,7 @@ function connect() {
     else if (m.t === "user_draft") { $("you").textContent = m.text; $("you").classList.add("draft"); $("aitext").textContent = ""; lastTalk = performance.now(); }
     else if (m.t === "user") { $("you").textContent = m.text; $("you").classList.remove("draft"); $("aitext").textContent = ""; }
     else if (m.t === "ai_start") $("aitext").textContent = "";
+    else if (m.t === "clear") { for (const id of ["you", "aitext", "tool", "err"]) $(id).textContent = ""; $("you").classList.remove("draft"); }
     else if (m.t === "ai_said") { $("aitext").textContent = m.text; lastTalk = performance.now(); }
     else if (m.t === "tool") $("tool").textContent = `› ${m.name.toUpperCase()}  ${m.detail || ""}`;
     else if (m.t === "error") $("err").textContent = "ERR · " + m.text;
@@ -147,6 +148,7 @@ addEventListener("keydown", e => {
   if (e.code === "Space") { e.preventDefault(); if (!e.repeat) down(); }
   if (e.code === "Escape") send({ t: "stop" });
   if (e.code === "KeyT" && !e.repeat) send({ t: "theme", v: "toggle" });
+  if (e.code === "KeyN" && !e.repeat) send({ t: "new" });
 });
 addEventListener("keyup", e => { if (e.code === "Space") { e.preventDefault(); up(); } });
 cv.addEventListener("pointerdown", down);

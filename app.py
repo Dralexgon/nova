@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from aiohttp import WSMsgType, web
@@ -19,6 +20,7 @@ from aiohttp import WSMsgType, web
 from audio import Ears, Mic, Mouth, Player, speakable
 import theme
 from brain import make_brain
+from transcript import Transcript
 from tray import Tray
 
 BASE = Path(__file__).resolve().parent
@@ -72,6 +74,7 @@ class Nova:
         if RESUMED and STATE.exists():
             state = json.loads(STATE.read_text())
         self.brain = make_brain(CFG, BASE, resume=state.get("session_id"))
+        self.history = Transcript(BASE / "history", CFG["name"], CFG["user"], state.get("history"))
         self.clients: set[web.WebSocketResponse] = set()
         self.faces: set[asyncio.StreamWriter] = set()  # Quickshell face(s) on the Unix socket
         self.mode = state.get("mode", "full")
@@ -153,6 +156,8 @@ class Nova:
             await self.set_mode(m.get("v", "toggle"))
         elif t == "theme":
             await self.set_theme(m.get("v", "toggle"))
+        elif t == "new":
+            await self.new_conversation()
         elif t == "quit":
             await self.interrupt()
             await self.send(t="quit")
@@ -256,6 +261,8 @@ class Nova:
             await self.set_theme(action[6:].strip())
         elif action == "restart":
             asyncio.create_task(self.restart())
+        elif action == "new-conversation":  # not awaited: it cancels the turn running this
+            asyncio.create_task(self.new_conversation())
         elif action.startswith("open:"):
             target = action[5:].strip()
             if target.startswith(("http://", "https://")) or Path(target).expanduser().exists():
@@ -289,7 +296,8 @@ class Nova:
                 "then restart again.")))
             return
         STATE.parent.mkdir(parents=True, exist_ok=True)
-        STATE.write_text(json.dumps({"session_id": self.brain.session_id, "mode": self.mode}))
+        STATE.write_text(json.dumps({"session_id": self.brain.session_id, "mode": self.mode,
+                                     "history": self.history.file}))
         log = BASE / "nova.log"
         subprocess.Popen(
             ["sh", "-c", f'sleep 1; "{BASE}/run.sh" >> "{log}" 2>&1 || '
@@ -299,23 +307,57 @@ class Nova:
         print("restarting…", flush=True)
         await self.handle({"t": "quit"})
 
-    async def greet_after_restart(self):
-        for _ in range(60):  # wait for the face to connect
-            if self.faces or self.clients:
+    # ---------- Startup greeting ----------
+    async def greet(self, wait: bool = True):
+        """Once per launch (main() only; Super+A just toggles the window via set_mode).
+        After a self-restart she says she is back, otherwise a short hello."""
+        if not RESUMED and not CFG.get("greet", True):
+            return
+        for _ in range(60 if wait else 0):  # up to 30 s for the face (none: voice only)
+            if self.faces or self.clients or self.listening or self.turn:
                 break
             await asyncio.sleep(0.5)
         await asyncio.sleep(1)
+        if self.listening or self.turn:  # the user got there first: don't talk over them
+            return
+        lang = CFG.get("voice_lang") or CFG.get("language") or "en"
+        language = {"en": "English", "fr": "French"}.get(lang, lang)
+        if RESUMED:
+            note = (f"[system] You just restarted yourself with your new code. Tell "
+                    f"{CFG['user']} in one short sentence, in {language}, that you are back.")
+        else:
+            note = (f"[system] You just started up, it is {time.strftime('%A %H:%M')}. Greet "
+                    f"{CFG['user']} out loud in one short, warm, natural sentence, in {language}. "
+                    "Vary it every time, no stock line; the time of day can colour it. Don't ask "
+                    "how you can help.")
+        self.turn = asyncio.create_task(self.converse(system=True, typed=note, lang=lang))
+
+    # ---------- New conversation ----------
+    async def new_conversation(self):
+        """Start over: fresh history (new Claude session, no resume); memory/ is untouched.
+        Tray, keys, POST /api/new and [[new-conversation]] all come here."""
+        turn = self.turn
+        await self.interrupt()
+        if turn and not turn.done():
+            await asyncio.wait({turn})  # let the cancelled turn wind down
+        self.history.new(self.brain.session_id)  # archive the old transcript
+        await self.brain.reset()  # session_id is None now, so a restart won't resume the old one
+        print("new conversation", flush=True)
+        self.player.reset_transcript()
+        self.shown = ""
+        await self.send(t="clear")
         self.turn = asyncio.create_task(self.converse(system=True, typed=(
-            f"[system] You just restarted yourself with your new code. Tell {CFG['user']} "
-            "in one short sentence that you are back.")))
+            f"[system] {CFG['user']} just started a new conversation. Tell them in one short "
+            "sentence that you are starting fresh.")))
 
     # ---------- One conversation turn ----------
-    async def converse(self, audio=None, typed=None, system=False):
+    async def converse(self, audio=None, typed=None, system=False, lang=None):
         loop = asyncio.get_running_loop()
         self.working = False
+        text, reply, tools, end = "", "", [], ""  # for the transcript
         try:
             if typed is not None:
-                text, lang = typed, "fr" if re.search(r"[éèêàçù]", typed) else "en"
+                text, lang = typed, lang or ("fr" if re.search(r"[éèêàçù]", typed) else "en")
             else:
                 text, lang = await loop.run_in_executor(None, self.ears.transcribe, audio)
             if not text:
@@ -323,6 +365,7 @@ class Nova:
             lang = CFG.get("voice_lang") or (lang if lang in CFG["voices"] else "en")
             if not system:  # system notes (restart results) are not shown as user speech
                 await self.send(t="user", text=text)
+            (self.history.system if system else self.history.said)(text)
             self.player.reset_transcript()
             self.shown = ""
             await self.send(t="ai_start")
@@ -342,6 +385,7 @@ class Nova:
                 async for ev in self.brain.ask(text):
                     if isinstance(ev, dict):  # tool activity from the coding brain
                         if "tool" in ev:
+                            tools.append(ev["tool"])
                             self.working = True
                             await self.send(t="tool", name=ev["tool"], detail=ev.get("detail", ""))
                         await flush()
@@ -353,6 +397,7 @@ class Nova:
                         await self.act(a)
                     if not delta:
                         continue
+                    reply += delta
                     buf += delta
                     *done, buf = SENTENCE_END.split(buf)
                     for s in done:
@@ -363,7 +408,9 @@ class Nova:
                     if len(buf) > limit and (i := buf.rfind(", ")) > 20:
                         await sentences.put(buf[: i + 1])
                         buf, started = buf[i + 2 :], True
-                buf += markers.flush()
+                rest = markers.flush()
+                reply += rest
+                buf += rest
                 await flush()
                 await sentences.put(None)
                 await speaker
@@ -372,12 +419,16 @@ class Nova:
             while self.player.busy:
                 await asyncio.sleep(0.05)
         except asyncio.CancelledError:
+            end = "interrupted"
             raise
         except Exception as e:
+            end = f"error: {e}"
             print("turn error:", repr(e), flush=True)
             await self.send(t="error", text=str(e))
         finally:
             self.working = False
+            if text:
+                self.history.reply(reply, tools, end)
 
     async def speak(self, sentences: asyncio.Queue, lang: str):
         loop = asyncio.get_running_loop()
@@ -400,11 +451,11 @@ class Nova:
         return ws
 
     async def api(self, request):
-        """Global shortcuts: POST /api/{talk,stop,toggle,mini,full,quit,theme,theme-desktop,theme-default}."""
+        """Global shortcuts: POST /api/{talk,stop,toggle,mini,full,new,quit,theme,theme-desktop,theme-default}."""
         cmd = request.match_info["cmd"]
         if cmd == "talk":
             await self.ptt(not self.listening)
-        elif cmd in ("stop", "quit"):
+        elif cmd in ("stop", "new", "quit"):
             await self.handle({"t": cmd})
         elif cmd in ("toggle", "mini", "full"):
             await self.set_mode(cmd)
@@ -486,8 +537,7 @@ async def main():
     sock_ino = SOCK.stat().st_ino
 
     window = None if os.environ.get("NOVA_NO_WINDOW") else open_window(url)
-    if RESUMED:
-        asyncio.create_task(nova.greet_after_restart())
+    asyncio.create_task(nova.greet(wait=window is not None))
     try:
         # closing the face (or Ctrl+Q / POST /api/quit) shuts Nova down
         while not nova.quit.is_set() and (window is None or window.poll() is None):
@@ -502,6 +552,7 @@ async def main():
         face_server.close()
         if SOCK.exists() and SOCK.stat().st_ino == sock_ino:  # not a newer Nova's socket
             SOCK.unlink()
+        nova.history.stop(f"{CFG['name']} stopped", nova.brain.session_id)
         await nova.brain.close()
         await runner.cleanup()
 
