@@ -15,7 +15,7 @@ out loud while a reactive orb shows her listening, thinking and speaking.
 Controls:
 - `SUPER + A`: open Nova, then switch between full screen and the mini orb (top right)
 - `SUPER + Space`: talk from anywhere (press to listen, press again to send)
-- Full screen: hold Space to talk, Esc to stop her (or go mini when she is idle), Ctrl+Q to quit
+- Full screen: hold Space to talk, Esc to stop her, M to go mini, Ctrl+Q to quit
 - Mini orb: hold the mouse on it to talk, double-click to go full screen; the rest is click-through
 - She can shrink herself, come back, or open files/URLs to show you (`[[mini]]`, `[[full]]`,
   `[[open:…]]` markers in her replies)

@@ -173,7 +173,7 @@ ShellRoot {
                     }
                 }
                 Repeater {
-                    model: ["HOLD SPACE · TALK", "ESC · SILENCE / MINI", "CTRL+Q · QUIT"]
+                    model: ["HOLD SPACE · TALK", "ESC · SILENCE", "M · MINI", "CTRL+Q · QUIT"]
                     Text { anchors.right: parent.right; text: modelData; color: root.alpha(orb.tint, 0.45)
                            font { family: root.mono; pixelSize: 11; letterSpacing: 3 } }
                 }
