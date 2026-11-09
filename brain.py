@@ -6,8 +6,32 @@ Both expose `async for delta in brain.ask(text)` yielding text as it streams.
 import asyncio
 import json
 from collections import deque
+from pathlib import Path
 
 import aiohttp
+
+
+def coding_prompt(cfg: dict) -> str:
+    return (
+        f"\n\nYou can also really work on code, with your tools, in the project folder "
+        f"{cfg['project_dir']} (you can only write inside it). When {cfg['user']} asks for "
+        "code, do the work for real: read, edit, run and test. Before using tools, say one "
+        "short sentence about what you are going to do. When done, sum up what you did in "
+        "one to three spoken sentences. Files you write contain normal code; only your "
+        "spoken replies avoid code. Never read code, paths or long identifiers aloud. Ask "
+        "before anything destructive."
+    )
+
+
+def window_prompt() -> str:
+    return (
+        "\n\nYou live in a window on the user's screen. Silent control markers you can "
+        "write anywhere in a reply (they are not spoken): [[mini]] shrinks you to a small "
+        "orb in the top right corner so the user can see their windows; [[full]] brings "
+        "you back full screen; [[open:TARGET]] opens a file, folder or URL (absolute path "
+        "or https URL) for the user to see, and shrinks you automatically. Use them when "
+        "the user asks you to show something, to move aside, or to come back."
+    )
 
 
 def persona(cfg: dict) -> str:
@@ -22,7 +46,18 @@ def persona(cfg: dict) -> str:
         "French). The user's words come from speech recognition and may contain "
         "mistakes; guess the intended meaning. Be curious, playful and kind, and "
         "have your own personality and opinions."
-    )
+    ) + window_prompt() + (coding_prompt(cfg) if cfg.get("coding") else "")
+
+
+def tool_detail(inp: dict) -> str:
+    for k in ("file_path", "path", "notebook_path"):
+        if inp.get(k):
+            return Path(inp[k]).name
+    for k in ("command", "pattern", "url", "query", "description"):
+        if inp.get(k):
+            v = str(inp[k]).splitlines()[0]
+            return v[:60] + ("…" if len(v) > 60 else "")
+    return ""
 
 
 class ClaudeBrain:
@@ -31,18 +66,31 @@ class ClaudeBrain:
     def __init__(self, cfg: dict, cwd):
         self.cfg, self.cwd = cfg, cwd
         self.proc = None
+        self.req = 0
         self.turns: deque[asyncio.Queue] = deque()
 
     async def _start(self):
-        self.proc = await asyncio.create_subprocess_exec(
+        cmd = [
             "claude", "-p",
             "--input-format", "stream-json",
             "--output-format", "stream-json",
             "--verbose", "--include-partial-messages",
-            "--tools", "",
             "--strict-mcp-config",
             "--model", self.cfg["claude_model"],
-            "--system-prompt", persona(self.cfg),
+        ]
+        if self.cfg.get("coding"):
+            # Claude Code tools; edits auto-accepted only inside cwd, Bash sandboxed
+            # (bubblewrap: writes only inside cwd), anything else is refused.
+            cmd += [
+                "--permission-mode", "acceptEdits",
+                "--settings", json.dumps({"sandbox": {"enabled": True,
+                                                      "autoAllowBashIfSandboxed": True}}),
+                "--append-system-prompt", persona(self.cfg),
+            ]
+        else:
+            cmd += ["--tools", "", "--system-prompt", persona(self.cfg)]
+        self.proc = await asyncio.create_subprocess_exec(
+            *cmd,
             cwd=self.cwd,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
@@ -64,6 +112,14 @@ class ClaudeBrain:
                 d = e.get("delta", {})
                 if e.get("type") == "content_block_delta" and d.get("type") == "text_delta":
                     self.turns[0].put_nowait(d["text"])
+                elif e.get("type") == "content_block_start" and \
+                        e.get("content_block", {}).get("type") == "tool_use":
+                    self.turns[0].put_nowait({"flush": True})
+            elif t == "assistant" and self.turns:
+                for c in ev.get("message", {}).get("content", []):
+                    if c.get("type") == "tool_use":
+                        self.turns[0].put_nowait({"tool": c["name"],
+                                                  "detail": tool_detail(c.get("input", {}))})
             elif t == "result" and self.turns:
                 q = self.turns.popleft()
                 if ev.get("is_error"):
@@ -73,6 +129,15 @@ class ClaudeBrain:
         while self.turns:
             self.turns.popleft().put_nowait(None)
         self.proc = None
+
+    async def interrupt(self):
+        """Stop the running turn for real (Claude stops working, not just talking)."""
+        if self.proc and self.proc.returncode is None and self.turns:
+            self.req += 1
+            msg = {"type": "control_request", "request_id": f"nova-{self.req}",
+                   "request": {"subtype": "interrupt"}}
+            self.proc.stdin.write((json.dumps(msg) + "\n").encode())
+            await self.proc.stdin.drain()
 
     async def ask(self, text: str):
         if self.proc is None or self.proc.returncode is not None:
@@ -112,9 +177,15 @@ class OllamaBrain:
         finally:
             self.history.append({"role": "assistant", "content": reply})
 
+    async def interrupt(self):
+        pass
+
     async def close(self):
         pass
 
 
 def make_brain(cfg: dict, cwd):
+    if cfg.get("coding"):
+        cwd = Path(cfg["project_dir"]).expanduser()
+        cwd.mkdir(parents=True, exist_ok=True)
     return (OllamaBrain if cfg["brain"] == "ollama" else ClaudeBrain)(cfg, cwd)

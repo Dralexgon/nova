@@ -27,6 +27,13 @@
   #ai { color: rgba(225, 245, 255, .95); font-size: clamp(20px, 2.1vw, 30px); font-weight: 500; line-height: 1.35;
         text-shadow: 0 0 18px rgba(var(--c), .45); max-height: 4.1em; overflow: hidden;
         display: flex; flex-direction: column; justify-content: flex-end; }
+  #tool { left: 0; right: 0; top: calc(50% + min(31vh, 31vw) + 26px); text-align: center;
+          font-size: 11px; letter-spacing: .2em; color: rgba(var(--c), .5); text-transform: none; }
+  /* mini mode: Hyprland shrinks the window to a small orb in a corner */
+  body.mini #tl, body.mini #tr, body.mini #fps, body.mini #you, body.mini #tool, body.mini #err { display: none; }
+  body.mini #status { top: auto; bottom: 6px; font-size: 9px; letter-spacing: .4em; }
+  body.mini #subs { bottom: 18px; width: 92vw; }
+  body.mini #ai { font-size: 11px; max-height: 2.7em; }
   #err { position: fixed; bottom: 18px; left: 34px; color: #ff7a8a; font: 12px "Share Tech Mono", monospace; }
 </style>
 </head>
@@ -35,6 +42,7 @@
 <div class="hud" id="tl"><b id="name">NOVA</b><span id="sys">LINK · CONNECTING</span></div>
 <div class="hud" id="tr"><span id="clock"></span><br><span>HOLD SPACE · TALK</span><br><span>ESC · SILENCE</span></div>
 <div class="hud" id="status">STANDBY</div>
+<div class="hud" id="tool"></div>
 <div id="subs"><div id="you"></div><div id="ai"><span id="aitext"></span></div></div>
 <div id="err"></div>
 <div class="hud" id="fps" style="bottom:18px;right:34px;font-size:10px;opacity:.5"></div>
@@ -73,9 +81,10 @@ const PALETTE = {
   idle:      [79, 209, 255],
   listening: [255, 179, 71],
   thinking:  [167, 139, 250],
+  working:   [94, 234, 160],
   speaking:  [110, 231, 255],
 };
-const LABEL = { idle: "STANDBY", listening: "LISTENING", thinking: "PROCESSING", speaking: "SPEAKING" };
+const LABEL = { idle: "STANDBY", listening: "LISTENING", thinking: "PROCESSING", working: "WORKING", speaking: "SPEAKING" };
 let state = "idle", col = [...PALETTE.idle];
 let level = 0, target = 0, bands = new Array(32).fill(0), bandsT = new Array(32).fill(0);
 let think = 0, lastTalk = performance.now();
@@ -83,6 +92,7 @@ let think = 0, lastTalk = performance.now();
 function setState(s) {
   state = s; $("status").textContent = LABEL[s] || s.toUpperCase();
   if (s !== "idle") lastTalk = performance.now();
+  if (s === "idle" || s === "listening") $("tool").textContent = "";
 }
 
 // ---------- websocket ----------
@@ -95,12 +105,13 @@ function connect() {
     const m = JSON.parse(e.data);
     if (m.t === "hello") {
       $("name").textContent = m.name.toUpperCase(); document.title = m.name;
-      $("sys").textContent = `ONLINE · CORE ${m.brain.toUpperCase()}`; setState(m.state);
+      $("sys").textContent = `ONLINE · CORE ${m.brain.toUpperCase()}${m.coding ? " · CODE" : ""}`; setState(m.state);
     } else if (m.t === "state") setState(m.v);
     else if (m.t === "level") { target = m.v; if (m.b) bandsT = m.b; else bandsT.fill(0); }
     else if (m.t === "user") { $("you").textContent = m.text; $("aitext").textContent = ""; }
     else if (m.t === "ai_start") $("aitext").textContent = "";
     else if (m.t === "ai") { $("aitext").textContent += m.text; lastTalk = performance.now(); }
+    else if (m.t === "tool") $("tool").textContent = `› ${m.name.toUpperCase()}  ${m.detail || ""}`;
     else if (m.t === "error") $("err").textContent = "ERR · " + m.text;
   };
 }
@@ -138,11 +149,13 @@ function frame(now) {
   document.documentElement.style.setProperty("--c", col.map(v => v | 0).join(","));
   level = lerp(level, target, target > level ? 0.35 : 0.12);
   for (let i = 0; i < 32; i++) bands[i] = lerp(bands[i], bandsT[i], bandsT[i] > bands[i] ? 0.45 : 0.15);
-  think = lerp(think, state === "thinking" ? 1 : 0, 0.06);
+  think = lerp(think, state === "thinking" || state === "working" ? 1 : 0, 0.06);
   const breath = 0.5 + 0.5 * Math.sin(t * 1.3);
   const energy = state === "idle" ? 0.08 + 0.06 * breath : 0.15 + level;
 
-  const cx = W / 2, cy = H / 2 - H * 0.04, R = Math.min(W, H) * 0.14;
+  const mini = innerWidth < 700;
+  document.body.classList.toggle("mini", mini);
+  const cx = W / 2, cy = H / 2 - (mini ? 0 : H * 0.04), R = Math.min(W, H) * (mini ? 0.2 : 0.14);
 
   // background (cached)
   g.globalCompositeOperation = "source-over";

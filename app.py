@@ -19,6 +19,42 @@ CFG = json.loads((BASE / "config.json").read_text())
 SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
 
 
+def hypr(lua: str):
+    """Run Lua in Hyprland (window functions live in ~/.config/caelestia/hypr-user.lua)."""
+    if shutil.which("hyprctl"):
+        subprocess.Popen(["hyprctl", "eval", lua],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+class Markers:
+    """Pulls [[action]] markers out of streamed text, even when split across deltas."""
+
+    def __init__(self):
+        self.pending = ""
+
+    def feed(self, delta: str) -> tuple[str, list[str]]:
+        self.pending += delta
+        out, actions = "", []
+        while True:
+            i = self.pending.find("[[")
+            if i < 0:
+                keep = 1 if self.pending.endswith("[") else 0
+                cut = len(self.pending) - keep
+                out, self.pending = out + self.pending[:cut], self.pending[cut:]
+                return out, actions
+            j = self.pending.find("]]", i)
+            if j < 0:
+                out, self.pending = out + self.pending[:i], self.pending[i:]
+                return out, actions
+            out += self.pending[:i]
+            actions.append(self.pending[i + 2 : j].strip())
+            self.pending = self.pending[j + 2 :]
+
+    def flush(self) -> str:
+        out, self.pending = self.pending, ""
+        return out
+
+
 class Nova:
     def __init__(self):
         print("loading voice…", flush=True)
@@ -30,6 +66,8 @@ class Nova:
         self.brain = make_brain(CFG, BASE)
         self.clients: set[web.WebSocketResponse] = set()
         self.state = "idle"
+        self.listening = False
+        self.working = False
         self.turn: asyncio.Task | None = None
 
     # ---------- UI ----------
@@ -41,19 +79,27 @@ class Nova:
             except ConnectionError:
                 self.clients.discard(ws)
 
-    async def set_state(self, s):
-        if s != self.state:
-            self.state = s
-            await self.send(t="state", v=s)
+    def current_state(self) -> str:
+        if self.listening:
+            return "listening"
+        if self.player.busy:
+            return "speaking"
+        if self.turn and not self.turn.done():
+            return "working" if self.working else "thinking"
+        return "idle"
 
     async def meter_loop(self):
         while True:
             await asyncio.sleep(1 / 30)
+            s = self.current_state()
+            if s != self.state:
+                self.state = s
+                await self.send(t="state", v=s)
             if not self.clients:
                 continue
-            if self.state == "listening":
+            if s == "listening":
                 level, bands = self.mic.meter()
-            elif self.player.busy:
+            elif s == "speaking":
                 level, bands = self.player.meter()
             else:
                 level, bands = 0.0, None
@@ -64,30 +110,45 @@ class Nova:
     async def ptt(self, down: bool):
         loop = asyncio.get_running_loop()
         if down:
-            if self.state == "listening":
+            if self.listening:
                 return
-            self.interrupt()
+            await self.interrupt()
             await loop.run_in_executor(None, self.mic.start)
-            await self.set_state("listening")
-        elif self.state == "listening":
+            self.listening = True
+        elif self.listening:
             audio = await loop.run_in_executor(None, self.mic.stop)
-            await self.set_state("thinking")
+            self.listening = False
             self.turn = asyncio.create_task(self.converse(audio))
 
-    def interrupt(self):
+    async def interrupt(self):
         if self.turn and not self.turn.done():
             self.turn.cancel()
+            await self.brain.interrupt()
         self.player.clear()
 
+    # ---------- Actions from [[markers]] ----------
+    def act(self, action: str):
+        print("action:", action, flush=True)
+        if action in ("mini", "full"):
+            hypr(f'nova_mode("{action}")')
+        elif action.startswith("open:"):
+            target = action[5:].strip()
+            if target.startswith(("http://", "https://")) or Path(target).expanduser().exists():
+                subprocess.Popen(["xdg-open", os.path.expanduser(target)],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 start_new_session=True)
+                hypr('nova_mode("mini")')
+
+    # ---------- One conversation turn ----------
     async def converse(self, audio=None, typed=None):
         loop = asyncio.get_running_loop()
+        self.working = False
         try:
             if typed is not None:
                 text, lang = typed, "fr" if re.search(r"[éèêàçù]", typed) else "en"
             else:
                 text, lang = await loop.run_in_executor(None, self.ears.transcribe, audio)
             if not text:
-                await self.set_state("idle")
                 return
             lang = lang if lang in CFG["voices"] else "en"
             await self.send(t="user", text=text)
@@ -95,9 +156,30 @@ class Nova:
 
             sentences: asyncio.Queue = asyncio.Queue()
             speaker = asyncio.create_task(self.speak(sentences, lang))
+            markers = Markers()
             buf, started = "", False
+
+            async def flush():
+                nonlocal buf
+                if buf.strip():
+                    await sentences.put(buf)
+                buf = ""
+
             try:
-                async for delta in self.brain.ask(text):
+                async for ev in self.brain.ask(text):
+                    if isinstance(ev, dict):  # tool activity from the coding brain
+                        if "tool" in ev:
+                            self.working = True
+                            await self.send(t="tool", name=ev["tool"], detail=ev.get("detail", ""))
+                        await flush()
+                        started = True
+                        continue
+                    self.working = False
+                    delta, actions = markers.feed(ev)
+                    for a in actions:
+                        self.act(a)
+                    if not delta:
+                        continue
                     await self.send(t="ai", text=delta)
                     buf += delta
                     *done, buf = SENTENCE_END.split(buf)
@@ -109,30 +191,28 @@ class Nova:
                     if len(buf) > limit and (i := buf.rfind(", ")) > 20:
                         await sentences.put(buf[: i + 1])
                         buf, started = buf[i + 2 :], True
-                await sentences.put(buf)
+                buf += markers.flush()
+                await flush()
                 await sentences.put(None)
                 await speaker
             finally:
                 speaker.cancel()
             while self.player.busy:
                 await asyncio.sleep(0.05)
-            await self.set_state("idle")
         except asyncio.CancelledError:
             raise
         except Exception as e:
             print("turn error:", repr(e), flush=True)
             await self.send(t="error", text=str(e))
-            await self.set_state("idle")
+        finally:
+            self.working = False
 
     async def speak(self, sentences: asyncio.Queue, lang: str):
         loop = asyncio.get_running_loop()
         while (s := await sentences.get()) is not None:
             s = speakable(s)
-            if not s:
-                continue
-            samples = await loop.run_in_executor(None, self.mouth.synth, s, lang)
-            self.player.enqueue(samples)
-            await self.set_state("speaking")
+            if s:
+                self.player.enqueue(await loop.run_in_executor(None, self.mouth.synth, s, lang))
 
     # ---------- Web ----------
     async def ws_handler(self, request):
@@ -140,7 +220,7 @@ class Nova:
         await ws.prepare(request)
         self.clients.add(ws)
         await ws.send_str(json.dumps({"t": "hello", "name": CFG["name"], "state": self.state,
-                                      "brain": CFG["brain"]}))
+                                      "brain": CFG["brain"], "coding": bool(CFG.get("coding"))}))
         async for msg in ws:
             if msg.type != WSMsgType.TEXT:
                 continue
@@ -148,35 +228,55 @@ class Nova:
             if m.get("t") == "ptt":
                 await self.ptt(bool(m.get("down")))
             elif m.get("t") == "text" and m.get("text", "").strip():  # debug / typing
-                self.interrupt()
-                await self.set_state("thinking")
+                await self.interrupt()
                 self.turn = asyncio.create_task(self.converse(typed=m["text"]))
             elif m.get("t") == "stop":
-                self.interrupt()
-                await self.set_state("idle")
+                await self.interrupt()
         self.clients.discard(ws)
         return ws
 
+    async def api(self, request):
+        """Global shortcuts: POST /api/talk (toggle listening), /api/stop."""
+        cmd = request.match_info["cmd"]
+        if cmd == "talk":
+            await self.ptt(not self.listening)
+        elif cmd == "stop":
+            await self.interrupt()
+        else:
+            raise web.HTTPNotFound()
+        return web.json_response({"state": self.current_state()})
+
+
+FIREFOX_PREFS = """
+user_pref("browser.aboutwelcome.enabled", false);
+user_pref("browser.shell.checkDefaultBrowser", false);
+user_pref("browser.startup.homepage_override.mstone", "ignore");
+user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);
+user_pref("toolkit.telemetry.reportingpolicy.firstRun", false);
+user_pref("browser.sessionstore.resume_from_crash", false);
+user_pref("gfx.webrender.all", true);
+user_pref("gfx.canvas.accelerated", true);
+user_pref("gfx.canvas.accelerated.force-enabled", true);
+user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);
+user_pref("sidebar.revamp", false);
+"""
+# Hide all of Firefox's UI: Hyprland sizes the window (full screen or mini orb)
+USER_CHROME = """
+#navigator-toolbox, #sidebar-main, #sidebar-box { visibility: collapse !important; }
+"""
+
 
 def open_window(url: str):
-    mode = CFG.get("window", "kiosk")
+    mode = CFG.get("window", "app")
     if mode == "none" or not shutil.which("firefox"):
         print(f"open {url}", flush=True)
         return None
     profile = Path.home() / ".cache" / "nova" / "firefox"
-    profile.mkdir(parents=True, exist_ok=True)
-    (profile / "user.js").write_text(
-        'user_pref("browser.aboutwelcome.enabled", false);\n'
-        'user_pref("browser.shell.checkDefaultBrowser", false);\n'
-        'user_pref("browser.startup.homepage_override.mstone", "ignore");\n'
-        'user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);\n'
-        'user_pref("toolkit.telemetry.reportingpolicy.firstRun", false);\n'
-        'user_pref("browser.sessionstore.resume_from_crash", false);\n'
-        'user_pref("gfx.webrender.all", true);\n'
-        'user_pref("gfx.canvas.accelerated", true);\n'
-        'user_pref("gfx.canvas.accelerated.force-enabled", true);\n'
-    )
-    args = ["firefox", "--new-instance", "--name", "nova", "--class", "nova", "--profile", str(profile)]
+    (profile / "chrome").mkdir(parents=True, exist_ok=True)
+    (profile / "user.js").write_text(FIREFOX_PREFS)
+    (profile / "chrome" / "userChrome.css").write_text(USER_CHROME)
+    args = ["firefox", "--new-instance", "--name", "nova", "--class", "nova",
+            "--profile", str(profile)]
     if mode == "kiosk":
         args.append("--kiosk")
     return subprocess.Popen(args + [url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -186,6 +286,7 @@ async def main():
     nova = Nova()
     app = web.Application()
     app.router.add_get("/ws", nova.ws_handler)
+    app.router.add_post("/api/{cmd}", nova.api)
     app.router.add_get("/", lambda r: web.FileResponse(BASE / "web" / "index.html"))
     app.router.add_static("/", BASE / "web")
     runner = web.AppRunner(app)
