@@ -134,8 +134,8 @@ ShellRoot {
             Keys.onPressed: e => {
                 if (e.isAutoRepeat) return;
                 if (e.key === Qt.Key_Space) root.send({ t: "ptt", down: true });
-                else if (e.key === Qt.Key_Escape) root.state === "idle" ? root.send({ t: "mode", v: "mini" })
-                                                                        : root.send({ t: "stop" });
+                else if (e.key === Qt.Key_Escape) root.send({ t: "stop" });
+                else if (e.key === Qt.Key_M) root.send({ t: "mode", v: "mini" });
                 else if (e.key === Qt.Key_Q && (e.modifiers & Qt.ControlModifier)) root.send({ t: "quit" });
                 e.accepted = true;
             }
