@@ -28,6 +28,18 @@ ShellRoot {
 
     property bool quiet: false  // subtitles fade out after a quiet while
 
+    // desktop colour scheme (see theme.py): {} means Nova's built-in colours
+    property var theme: ({})
+    function themed(role, fallback) { return Qt.color(theme[role] || fallback); }
+    // backdrop: the scheme's darkest tint, pushed further towards black
+    readonly property color bg: themed("bg", "#050b16")
+    readonly property color bgTop: theme.bg ? Qt.rgba(bg.r * 0.4, bg.g * 0.4, bg.b * 0.4, 0.95) : "#f2050b16"
+    readonly property color bgBottom: theme.bg ? Qt.rgba(bg.r * 0.1, bg.g * 0.1, bg.b * 0.1, 0.97) : "#f8010205"
+    readonly property color textCol: alpha(themed("text", "#e1f5ff"), 0.95)
+    readonly property color youCol: alpha(themed("dim", "#c8d7e6"), 0.45)
+    readonly property color draftCol: themed("listening", "#ffd49a")
+    readonly property color errCol: themed("err", "#ff7a8a")
+
     function alpha(c, a) { return Qt.rgba(c.r, c.g, c.b, a); }
 
     Timer {
@@ -49,7 +61,9 @@ ShellRoot {
             sys = "ONLINE · CORE " + m.brain.toUpperCase() + (m.coding ? " · CODE" : "");
             state = m.state;
             if (m.mode) mode = m.mode;
+            if (m.theme) theme = m.theme;
             break;
+        case "theme": theme = m.v || {}; break;
         case "state":
             state = m.v;
             if (m.v !== "idle") lastTalk = Date.now();
@@ -109,14 +123,15 @@ ShellRoot {
             opacity: root.mini ? 0 : 1
             Behavior on opacity { NumberAnimation { duration: 250 } }
             gradient: Gradient {
-                GradientStop { position: 0; color: "#f2050b16" }
-                GradientStop { position: 1; color: "#f8010205" }
+                GradientStop { position: 0; color: root.bgTop }
+                GradientStop { position: 1; color: root.bgBottom }
             }
         }
 
         Orb {
             id: orb
             mood: root.state
+            theme: root.theme
             anchors.fill: parent
             anchors.bottomMargin: root.mini ? 26 + root.capH : 0
             orbRadius: root.mini ? 0.2 : 0.14
@@ -139,6 +154,7 @@ ShellRoot {
                 if (e.key === Qt.Key_Space) root.send({ t: "ptt", down: true });
                 else if (e.key === Qt.Key_Escape) root.send({ t: "stop" });
                 else if (e.key === Qt.Key_M) root.send({ t: "mode", v: "mini" });
+                else if (e.key === Qt.Key_T) root.send({ t: "theme", v: "toggle" });
                 else if (e.key === Qt.Key_Q && (e.modifiers & Qt.ControlModifier)) root.send({ t: "quit" });
                 e.accepted = true;
             }
@@ -176,7 +192,7 @@ ShellRoot {
                     }
                 }
                 Repeater {
-                    model: ["HOLD SPACE · TALK", "ESC · SILENCE", "M · MINI", "CTRL+Q · QUIT"]
+                    model: ["HOLD SPACE · TALK", "ESC · SILENCE", "M · MINI", "T · THEME", "CTRL+Q · QUIT"]
                     Text { anchors.right: parent.right; text: modelData; color: root.alpha(orb.tint, 0.45)
                            font { family: root.mono; pixelSize: 11; letterSpacing: 3 } }
                 }
@@ -206,7 +222,7 @@ ShellRoot {
                 Text {
                     width: parent.width; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap
                     text: root.you ? "› " + root.you + (root.youDraft ? " …" : "") : ""
-                    color: root.youDraft ? "#a0ffd49a" : "#73c8d7e6"; font.pixelSize: 17
+                    color: root.youDraft ? root.alpha(root.draftCol, 0.63) : root.youCol; font.pixelSize: 17
                 }
                 Item {
                     width: parent.width
@@ -218,7 +234,7 @@ ShellRoot {
                         anchors.bottom: parent.bottom
                         width: parent.width; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap
                         text: root.ai
-                        color: "#f2e1f5ff"; font { pixelSize: 26; weight: Font.Medium }
+                        color: root.textCol; font { pixelSize: 26; weight: Font.Medium }
                         style: Text.Raised; styleColor: root.alpha(orb.tint, 0.35)
                         FontMetrics { id: fontMetrics; font: aiText.font }
                     }
@@ -226,7 +242,7 @@ ShellRoot {
             }
             Text {
                 anchors { left: parent.left; leftMargin: 34; bottom: parent.bottom; bottomMargin: 18 }
-                text: root.err; color: "#ff7a8a"; font { family: root.mono; pixelSize: 11 }
+                text: root.err; color: root.errCol; font { family: root.mono; pixelSize: 11 }
             }
         }
 
@@ -251,7 +267,7 @@ ShellRoot {
             width: capText.contentWidth + 20
             height: Math.min(root.capH - 8, capText.contentHeight + 12)
             radius: 10
-            color: "#cc050b16"
+            color: root.alpha(root.bgTop, 0.8)
             border { width: 1; color: root.alpha(orb.tint, 0.25) }
             clip: true
             Text {
@@ -261,7 +277,7 @@ ShellRoot {
                 width: win.width - 32
                 horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap
                 text: cap.line
-                color: root.state === "listening" ? "#e6ffd49a" : "#f2e1f5ff"
+                color: root.state === "listening" ? root.alpha(root.draftCol, 0.9) : root.textCol
                 font.pixelSize: 13
             }
         }

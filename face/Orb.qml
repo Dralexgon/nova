@@ -22,13 +22,16 @@ ShaderEffect {
     property vector4d b0; property vector4d b1; property vector4d b2; property vector4d b3
     property vector4d b4; property vector4d b5; property vector4d b6; property vector4d b7
 
-    readonly property var palette: ({
-        idle:      Qt.rgba(79 / 255, 209 / 255, 1, 1),
-        listening: Qt.rgba(1, 179 / 255, 71 / 255, 1),
-        thinking:  Qt.rgba(167 / 255, 139 / 255, 250 / 255, 1),
-        working:   Qt.rgba(94 / 255, 234 / 255, 160 / 255, 1),
-        speaking:  Qt.rgba(110 / 255, 231 / 255, 1, 1)
+    // desktop colour scheme from the backend ({mood: "#rrggbb"}); built-in colours otherwise
+    property var theme: ({})
+    readonly property var defaults: ({
+        idle: "#4fd1ff", listening: "#ffb347", thinking: "#a78bfa", working: "#5eeaa0", speaking: "#6ee7ff"
     })
+    readonly property var palette: {
+        const out = {};
+        for (const k in defaults) out[k] = Qt.color(theme[k] || defaults[k]);
+        return out;
+    }
     Behavior on tint { ColorAnimation { duration: 700; easing.type: Easing.OutCubic } }
 
     property var bands: new Array(32).fill(0)

@@ -42,8 +42,10 @@ def window_prompt() -> str:
         "write anywhere in a reply (they are not spoken): [[mini]] shrinks you to a small "
         "orb in the top right corner so the user can see their windows; [[full]] brings "
         "you back full screen; [[open:TARGET]] opens a file, folder or URL (absolute path "
-        "or https URL) for the user to see, and shrinks you automatically. Use them when "
-        "the user asks you to show something, to move aside, or to come back."
+        "or https URL) for the user to see, and shrinks you automatically; [[theme:default]] "
+        "gives you back your own cyan colours, [[theme:desktop]] makes you follow the desktop "
+        "colour scheme again. Use them when the user asks you to show something, to move "
+        "aside, to come back, or to change your colours."
     )
 
 

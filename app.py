@@ -17,6 +17,7 @@ from pathlib import Path
 from aiohttp import WSMsgType, web
 
 from audio import Ears, Mic, Mouth, Player, speakable
+import theme
 from brain import make_brain
 from tray import Tray
 
@@ -76,11 +77,14 @@ class Nova:
         self.mode = state.get("mode", "full")
         self.quit = asyncio.Event()
         self.tray = Tray(self, CFG["name"])
+        self.tray.follow_theme = bool(CFG.get("follow_theme", True))
         self.state = "idle"
         self.listening = False
         self.working = False
         self.turn: asyncio.Task | None = None
         self.shown = ""  # her subtitle as last sent: what she has said out loud so far
+        self.theme = theme.Watcher()
+        self.follow_theme = bool(CFG.get("follow_theme", True))
 
     # ---------- UI ----------
     async def send(self, **msg):
@@ -107,7 +111,33 @@ class Nova:
 
     def hello(self) -> dict:
         return {"t": "hello", "name": CFG["name"], "state": self.state, "mode": self.mode,
-                "brain": CFG["brain"], "coding": bool(CFG.get("coding"))}
+                "brain": CFG["brain"], "coding": bool(CFG.get("coding")),
+                "theme": self.palette()}
+
+    # ---------- Theme ----------
+    def palette(self) -> dict:
+        """The faces' colours: the desktop scheme, or {} for Nova's built-in colours."""
+        return (self.follow_theme and self.theme.palette) or {}
+
+    async def set_theme(self, which: str):
+        """Follow the desktop scheme ("desktop"), use Nova's own colours ("default"), or "toggle"."""
+        follow = not self.follow_theme if which == "toggle" else which == "desktop"
+        if which not in ("toggle", "desktop", "default") or follow == self.follow_theme:
+            return
+        self.follow_theme = follow
+        CFG["follow_theme"] = follow  # remembered across restarts
+        text = json.dumps(json.loads((BASE / "config.json").read_text()) | {"follow_theme": follow},
+                          indent=2, ensure_ascii=False)
+        (BASE / "config.json").write_text(text + "\n")
+        await self.send(t="theme", v=self.palette())
+        self.tray.update(follow_theme=follow)
+
+    async def theme_loop(self):
+        """Follow the desktop colour scheme: tell the faces when it changes."""
+        while True:
+            if self.theme.poll() is not None and self.follow_theme:
+                await self.send(t="theme", v=self.palette())
+            await asyncio.sleep(1)
 
     async def handle(self, m: dict):
         """Messages from any face (Quickshell socket or web page)."""
@@ -121,6 +151,8 @@ class Nova:
             await self.interrupt()
         elif t == "mode":
             await self.set_mode(m.get("v", "toggle"))
+        elif t == "theme":
+            await self.set_theme(m.get("v", "toggle"))
         elif t == "quit":
             await self.interrupt()
             await self.send(t="quit")
@@ -131,6 +163,8 @@ class Nova:
             await self.ptt(not self.listening)
         elif action == "toggle":
             await self.set_mode("toggle")
+        elif action == "theme":
+            await self.set_theme("toggle")
         else:
             await self.handle({"t": action})
 
@@ -218,6 +252,8 @@ class Nova:
         print("action:", action, flush=True)
         if action in ("mini", "full"):
             await self.set_mode(action)
+        elif action.startswith("theme:"):
+            await self.set_theme(action[6:].strip())
         elif action == "restart":
             asyncio.create_task(self.restart())
         elif action.startswith("open:"):
@@ -364,7 +400,7 @@ class Nova:
         return ws
 
     async def api(self, request):
-        """Global shortcuts: POST /api/{talk,stop,toggle,mini,full,quit}."""
+        """Global shortcuts: POST /api/{talk,stop,toggle,mini,full,quit,theme,theme-desktop,theme-default}."""
         cmd = request.match_info["cmd"]
         if cmd == "talk":
             await self.ptt(not self.listening)
@@ -372,9 +408,12 @@ class Nova:
             await self.handle({"t": cmd})
         elif cmd in ("toggle", "mini", "full"):
             await self.set_mode(cmd)
+        elif cmd in ("theme", "theme-desktop", "theme-default"):
+            await self.set_theme(cmd[6:] or "toggle")
         else:
             raise web.HTTPNotFound()
-        return web.json_response({"state": self.current_state(), "mode": self.mode})
+        return web.json_response({"state": self.current_state(), "mode": self.mode,
+                                  "theme": "desktop" if self.follow_theme else "default"})
 
 
 FIREFOX_PREFS = """
@@ -438,6 +477,7 @@ async def main():
     url = f"http://127.0.0.1:{port}/"
     print(f"{CFG['name']} online at {url}", flush=True)
     asyncio.create_task(nova.meter_loop())
+    asyncio.create_task(nova.theme_loop())
     await nova.tray.start()
     SOCK.unlink(missing_ok=True)
     face_server = await asyncio.start_unix_server(nova.face_conn, path=str(SOCK))

@@ -15,7 +15,7 @@ out loud while a reactive orb shows her listening, thinking and speaking.
 Controls:
 - `SUPER + A`: open Nova, then switch between full screen and the mini orb (top right)
 - `SUPER + Space`: talk from anywhere (press to listen, press again to send)
-- Full screen: hold Space to talk, Esc to stop her, M to go mini, Ctrl+Q to quit
+- Full screen: hold Space to talk, Esc to stop her, M to go mini, T to switch theme, Ctrl+Q to quit
 - Mini orb: hold the mouse on it to talk, double-click to go full screen; the rest is click-through
 - Subtitles: your words appear live while you talk (a quick draft, then the exact text when you
   release), and hers appear word by word in step with her voice, in full screen and under the mini orb
@@ -31,11 +31,24 @@ and quits. The new one resumes the same conversation and says she is back. If th
 one fails to start, a desktop notification points to `nova.log`. QML changes in `face/`
 reload live without a restart.
 
+## Theme
+Nova follows the desktop colour scheme (Caelestia's `~/.local/state/caelestia/scheme.json`).
+`theme.py` maps it to her mood colours, using the M3 "fixed" tones so she stays bright on a
+dark backdrop in both light and dark mode: idle `primaryFixedDim`, speaking `primaryFixed`,
+thinking `tertiaryFixedDim`, listening `yellow`, working `green`, backdrop `onPrimaryFixed`.
+The backend checks the file every second and sends `{"t": "theme"}` to both faces, so a scheme or
+wallpaper change shows up live. Without the file she keeps her built-in cyan.
+
+Switch between the desktop theme and her default cyan with the tray menu's "Follow desktop theme"
+checkbox, `T` in full screen, `POST /api/theme` (toggle; also `/api/theme-desktop`,
+`/api/theme-default`), or by asking her (`[[theme:default]]`, `[[theme:desktop]]`). The choice is
+saved as `follow_theme` in `config.json`.
+
 ## Architecture
 `app.py` is the backend (ears, brain, voice). Faces are separate clients:
 - `face/` (Quickshell) talks JSON lines over `$XDG_RUNTIME_DIR/nova.sock`
 - `web/` (browser) talks the same messages over `ws://127.0.0.1:8765/ws`
-- HTTP: `POST /api/{talk,stop,toggle,mini,full,quit}` (used by the Hyprland binds)
+- HTTP: `POST /api/{talk,stop,toggle,mini,full,quit,theme,theme-desktop,theme-default}` (the first ones are used by the Hyprland binds)
 
 Shaders: edit `face/shaders/orb.frag`, then `nix-shell --run face/build-shaders.sh`
 (Quickshell reloads it live).
@@ -54,13 +67,12 @@ the work, not just the voice.
 - `whisper_model`: `small` (default), `base` (faster), `medium` (more accurate)
 - `whisper_draft_model`: model for the live draft while you talk (`base`; `null` turns it off)
 - `coding`, `project_dir`: see Coding
+- `follow_theme`: follow the desktop colour scheme (default `true`, see Theme)
 - `window`: `quickshell` (default), `app` / `kiosk` (Firefox + web face), or `none`
 
 ## TODO
 - [ ] VR space where I can use Nova like Jarvis from Iron Man (a separate app in this repo, e.g. `vr/`,
       as another face of the same backend)
-- [ ] Nova should follow the theme: the face (orb, overlay, web page) should use the current desktop
-      color scheme instead of hard-coded colors, and update when the theme changes
 - [ ] New conversation on demand: start a fresh history (new Claude session, no resume) from a tray
       menu entry, a keyboard shortcut, and the voice command "start over". Nova's memory in `memory/`
       must survive it. Touches app.py, tray.py and face/shell.qml, so wait until the other agent

@@ -7,9 +7,9 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@400;500;600&family=Share+Tech+Mono&display=swap" rel="stylesheet">
 <style>
-  :root { --c: 79, 209, 255; }
+  :root { --c: 79, 209, 255; --text: 225, 245, 255; --you: 200, 215, 230; --draft: 255, 212, 154; --err: 255, 122, 138; }
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  html, body { height: 100%; background: #02050a; overflow: hidden; cursor: default; user-select: none; }
+  html, body { height: 100%; background: var(--bg, #02050a); overflow: hidden; cursor: default; user-select: none; }
   canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
   .hud { position: fixed; font-family: "Share Tech Mono", ui-monospace, monospace;
          color: rgba(var(--c), .55); font-size: 12px; letter-spacing: .25em; text-transform: uppercase;
@@ -22,11 +22,11 @@
   #subs { position: fixed; left: 50%; bottom: 7vh; transform: translateX(-50%); width: min(980px, 86vw);
           text-align: center; font-family: "Rajdhani", system-ui, sans-serif; pointer-events: none;
           transition: opacity 1.2s; }
-  #you { color: rgba(200, 215, 230, .45); font-size: 17px; letter-spacing: .04em; min-height: 1.4em; margin-bottom: 10px; }
+  #you { color: rgba(var(--you), .45); font-size: 17px; letter-spacing: .04em; min-height: 1.4em; margin-bottom: 10px; }
   #you:not(:empty)::before { content: "› "; color: rgba(var(--c), .6); }
-  #you.draft { color: rgba(255, 212, 154, .7); }
+  #you.draft { color: rgba(var(--draft), .7); }
   #you.draft:not(:empty)::after { content: " …"; }
-  #ai { color: rgba(225, 245, 255, .95); font-size: clamp(20px, 2.1vw, 30px); font-weight: 500; line-height: 1.35;
+  #ai { color: rgba(var(--text), .95); font-size: clamp(20px, 2.1vw, 30px); font-weight: 500; line-height: 1.35;
         text-shadow: 0 0 18px rgba(var(--c), .45); max-height: 4.1em; overflow: hidden;
         display: flex; flex-direction: column; justify-content: flex-end; }
   #tool { left: 0; right: 0; top: calc(50% + min(31vh, 31vw) + 26px); text-align: center;
@@ -37,13 +37,13 @@
   body.mini #subs { bottom: 18px; width: 92vw; }
   body.mini #ai { font-size: 11px; max-height: 2.7em; }
   body.mini #you { font-size: 10px; min-height: 0; margin-bottom: 2px; }
-  #err { position: fixed; bottom: 18px; left: 34px; color: #ff7a8a; font: 12px "Share Tech Mono", monospace; }
+  #err { position: fixed; bottom: 18px; left: 34px; color: rgb(var(--err)); font: 12px "Share Tech Mono", monospace; }
 </style>
 </head>
 <body>
 <canvas id="c"></canvas>
 <div class="hud" id="tl"><b id="name">NOVA</b><span id="sys">LINK · CONNECTING</span></div>
-<div class="hud" id="tr"><span id="clock"></span><br><span>HOLD SPACE · TALK</span><br><span>ESC · SILENCE</span></div>
+<div class="hud" id="tr"><span id="clock"></span><br><span>HOLD SPACE · TALK</span><br><span>ESC · SILENCE</span><br><span>T · THEME</span></div>
 <div class="hud" id="status">STANDBY</div>
 <div class="hud" id="tool"></div>
 <div id="subs"><div id="you"></div><div id="ai"><span id="aitext"></span></div></div>
@@ -64,13 +64,13 @@ function resize() {
 addEventListener("resize", resize); resize();
 let bgCol = "";
 function drawBg(cx, cy) {  // static background, redrawn only when the color changes
-  const key = col.map(v => v | 0).join() + W;
+  const key = col.map(v => v | 0).join() + W + BG.mid;
   if (key === bgCol) return;
   bgCol = key;
   const bg = bgx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(W, H) * 0.75);
   bg.addColorStop(0, rgba(0.12));
-  bg.addColorStop(0.35, "rgba(4,10,20,1)");
-  bg.addColorStop(1, "#010205");
+  bg.addColorStop(0.35, BG.mid);
+  bg.addColorStop(1, BG.edge);
   bgx.fillStyle = bg; bgx.fillRect(0, 0, W, H);
   const step = 46 * DPR;
   bgx.fillStyle = rgba(0.07);
@@ -80,13 +80,29 @@ function drawBg(cx, cy) {  // static background, redrawn only when the color cha
 let fps = 0, frames = 0, fpsT = performance.now();
 
 // ---------- state ----------
-const PALETTE = {
+const DEFAULTS = {
   idle:      [79, 209, 255],
   listening: [255, 179, 71],
   thinking:  [167, 139, 250],
   working:   [94, 234, 160],
   speaking:  [110, 231, 255],
 };
+let PALETTE = { ...DEFAULTS }, BG = { mid: "rgba(4,10,20,1)", edge: "#010205" };
+// desktop colour scheme from the backend ({role: "#rrggbb"}, see theme.py); {} = built-in colours
+const hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+function setTheme(th) {
+  th = th || {};
+  PALETTE = {};
+  for (const k in DEFAULTS) PALETTE[k] = th[k] ? hex(th[k]) : DEFAULTS[k];
+  const css = document.documentElement.style, set = (v, role, dflt) => css.setProperty(v, th[role] ? hex(th[role]).join(",") : dflt);
+  set("--text", "text", "225, 245, 255"); set("--you", "dim", "200, 215, 230");
+  set("--draft", "listening", "255, 212, 154"); set("--err", "err", "255, 122, 138");
+  if (th.bg) {
+    const b = hex(th.bg), dark = k => `rgb(${b.map(v => v * k | 0).join(",")})`;
+    BG = { mid: dark(0.4), edge: dark(0.1) };
+  } else BG = { mid: "rgba(4,10,20,1)", edge: "#010205" };
+  css.setProperty("--bg", BG.edge);
+}
 const LABEL = { idle: "STANDBY", listening: "LISTENING", thinking: "PROCESSING", working: "WORKING", speaking: "SPEAKING" };
 let state = "idle", col = [...PALETTE.idle];
 let level = 0, target = 0, bands = new Array(32).fill(0), bandsT = new Array(32).fill(0);
@@ -109,7 +125,8 @@ function connect() {
     if (m.t === "hello") {
       $("name").textContent = m.name.toUpperCase(); document.title = m.name;
       $("sys").textContent = `ONLINE · CORE ${m.brain.toUpperCase()}${m.coding ? " · CODE" : ""}`; setState(m.state);
-    } else if (m.t === "state") setState(m.v);
+      setTheme(m.theme);
+    } else if (m.t === "theme") setTheme(m.v); else if (m.t === "state") setState(m.v);
     else if (m.t === "level") { target = m.v; if (m.b) bandsT = m.b; else bandsT.fill(0); }
     else if (m.t === "user_draft") { $("you").textContent = m.text; $("you").classList.add("draft"); $("aitext").textContent = ""; lastTalk = performance.now(); }
     else if (m.t === "user") { $("you").textContent = m.text; $("you").classList.remove("draft"); $("aitext").textContent = ""; }
@@ -129,6 +146,7 @@ const up = () => { if (held) { held = false; send({ t: "ptt", down: false }); } 
 addEventListener("keydown", e => {
   if (e.code === "Space") { e.preventDefault(); if (!e.repeat) down(); }
   if (e.code === "Escape") send({ t: "stop" });
+  if (e.code === "KeyT" && !e.repeat) send({ t: "theme", v: "toggle" });
 });
 addEventListener("keyup", e => { if (e.code === "Space") { e.preventDefault(); up(); } });
 cv.addEventListener("pointerdown", down);
