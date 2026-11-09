@@ -56,3 +56,5 @@ the work, not just the voice.
 ## TODO
 - [ ] VR space where I can use Nova like Jarvis from Iron Man (a separate app in this repo, e.g. `vr/`,
       as another face of the same backend)
+- [ ] Nova should follow the theme: the face (orb, overlay, web page) should use the current desktop
+      color scheme instead of hard-coded colors, and update when the theme changes
