@@ -173,7 +173,7 @@ def open_window(url: str):
         'user_pref("toolkit.telemetry.reportingpolicy.firstRun", false);\n'
         'user_pref("browser.sessionstore.resume_from_crash", false);\n'
     )
-    args = ["firefox", "--new-instance", "--profile", str(profile)]
+    args = ["firefox", "--new-instance", "--name", "nova", "--class", "nova", "--profile", str(profile)]
     if mode == "kiosk":
         args.append("--kiosk")
     return subprocess.Popen(args + [url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
