@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nova Control</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Rajdhani:wght@400;500;600;700&family=Share+Tech+Mono&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --c: 79, 209, 255;          /* Nova's cyan */
+    --bg: #02050a; --panel: #07101a; --line: rgba(var(--c), .16);
+    --text: #e1f5ff; --dim: rgba(225, 245, 255, .55); --faint: rgba(225, 245, 255, .32);
+    --you: 255, 212, 154; --ok: 94, 234, 160; --err: 255, 122, 138;
+    --mono: "Share Tech Mono", ui-monospace, monospace;
+    --sans: "Rajdhani", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { color-scheme: dark; scrollbar-color: rgba(79, 209, 255, .3) transparent; }
+  html, body { background: var(--bg); color: var(--text); font: 500 16px/1.45 var(--sans); }
+  body { min-height: 100vh;
+         background: radial-gradient(1200px 600px at 80% -10%, rgba(var(--c), .07), transparent 60%), var(--bg); }
+  button, input, select { font: inherit; color: inherit; }
+  ::selection { background: rgba(var(--c), .3); }
+
+  header { display: flex; align-items: baseline; gap: 28px; padding: 26px 34px 0; flex-wrap: wrap; }
+  header b { font: 400 22px var(--mono); letter-spacing: .5em; color: rgba(var(--c), .95); }
+  header span { font: 12px var(--mono); letter-spacing: .25em; color: rgba(var(--c), .55); text-transform: uppercase; }
+  nav { display: flex; gap: 4px; margin-left: auto; }
+  nav button { background: none; border: 1px solid transparent; padding: 6px 16px; cursor: pointer;
+               font: 13px var(--mono); letter-spacing: .3em; text-transform: uppercase; color: var(--dim); }
+  nav button[aria-selected="true"] { color: rgb(var(--c)); border-color: var(--line); background: rgba(var(--c), .06); }
+  nav button:hover { color: var(--text); }
+  main { padding: 26px 34px 40px; max-width: 1400px; }
+  .hidden { display: none !important; }
+
+  /* ---------- Brains ---------- */
+  #brains { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 20px; }
+  .brain { background: var(--panel); border: 1px solid var(--line); padding: 22px 24px 20px; position: relative; }
+  .brain.on { border-color: rgba(var(--c), .55); box-shadow: 0 0 0 1px rgba(var(--c), .2), 0 0 40px rgba(var(--c), .08); }
+  .brain .tag { position: absolute; top: 16px; right: 18px; font: 11px var(--mono); letter-spacing: .25em;
+                color: rgb(var(--c)); text-transform: uppercase; }
+  .brain .core { font: 12px var(--mono); letter-spacing: .18em; color: var(--faint); text-transform: uppercase; margin-bottom: 14px; }
+  .name { width: 100%; background: none; border: none; border-bottom: 1px solid var(--line); padding: 2px 0 6px;
+          font: 700 34px var(--sans); letter-spacing: .06em; color: var(--text); outline: none; }
+  .name:focus { border-bottom-color: rgb(var(--c)); }
+  .row { display: grid; grid-template-columns: 70px 1fr 92px auto; gap: 10px; align-items: center; margin-top: 14px; }
+  .row label { font: 12px var(--mono); letter-spacing: .2em; color: var(--dim); text-transform: uppercase; }
+  select { background: #0b1724; border: 1px solid var(--line); padding: 6px 8px; outline: none; min-width: 0; }
+  select:focus { border-color: rgba(var(--c), .6); }
+  input[type=range] { accent-color: rgb(var(--c)); min-width: 0; }
+  .btn { background: rgba(var(--c), .08); border: 1px solid rgba(var(--c), .35); color: rgb(var(--c));
+         padding: 6px 14px; cursor: pointer; font: 12px var(--mono); letter-spacing: .2em; text-transform: uppercase; }
+  .btn:hover { background: rgba(var(--c), .16); }
+  .btn:disabled { opacity: .35; cursor: default; }
+  .btn.icon { padding: 6px 10px; letter-spacing: 0; }
+  .foot { display: flex; justify-content: space-between; align-items: center; margin-top: 20px; gap: 12px; }
+  .foot small { font: 11px var(--mono); color: var(--faint); letter-spacing: .05em; overflow-wrap: anywhere; }
+
+  /* ---------- History ---------- */
+  #history { display: grid; grid-template-columns: minmax(260px, 360px) 1fr; gap: 20px; height: calc(100vh - 120px); }
+  #list { display: flex; flex-direction: column; min-height: 0; }
+  #search { background: var(--panel); border: 1px solid var(--line); padding: 9px 12px; outline: none; }
+  .opts { display: flex; justify-content: space-between; font: 11px var(--mono); letter-spacing: .08em;
+          color: var(--faint); margin: 8px 2px 10px; }
+  .opts label { cursor: pointer; display: flex; gap: 6px; align-items: center; }
+  .opts input { accent-color: rgb(var(--c)); }
+  #search:focus { border-color: rgba(var(--c), .6); }
+  #files { overflow-y: auto; flex: 1; border: 1px solid var(--line); background: var(--panel); }
+  .file { padding: 11px 14px; border-bottom: 1px solid rgba(var(--c), .07); cursor: pointer; }
+  .file:hover { background: rgba(var(--c), .05); }
+  .file.on { background: rgba(var(--c), .1); box-shadow: inset 2px 0 rgb(var(--c)); }
+  .file .when { font: 12px var(--mono); color: rgba(var(--c), .8); letter-spacing: .06em; display: flex; justify-content: space-between; }
+  .file .first { color: var(--dim); font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #view { overflow-y: auto; border: 1px solid var(--line); background: var(--panel); padding: 24px 30px; min-height: 0; }
+  #view h2 { font: 400 14px var(--mono); letter-spacing: .25em; color: rgba(var(--c), .8); text-transform: uppercase; margin-bottom: 20px; }
+  .msg { display: grid; grid-template-columns: 52px 1fr; gap: 12px; margin: 0 0 14px; max-width: 900px; }
+  .msg time { font: 12px var(--mono); color: var(--faint); padding-top: 3px; }
+  .msg .who { font: 12px var(--mono); letter-spacing: .2em; text-transform: uppercase; margin-bottom: 1px; }
+  .msg.ai .who { color: rgb(var(--c)); }
+  .msg.you .who { color: rgb(var(--you)); }
+  .msg .text { font-size: 17px; overflow-wrap: anywhere; }
+  .msg .note { font: 12px var(--mono); color: var(--faint); }
+  .sys { font: 12px var(--mono); color: var(--faint); margin: 0 0 14px 64px; font-style: italic; }
+  .empty { color: var(--faint); font: 13px var(--mono); letter-spacing: .1em; padding: 20px; }
+
+  #toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); background: #0b1724;
+           border: 1px solid rgba(var(--c), .4); padding: 8px 18px; font: 13px var(--mono); letter-spacing: .1em;
+           opacity: 0; transition: opacity .3s; pointer-events: none; }
+  #toast.show { opacity: 1; }
+  #toast.err { border-color: rgb(var(--err)); color: rgb(var(--err)); }
+
+  @media (max-width: 760px) {
+    header, main { padding-left: 16px; padding-right: 16px; }
+    nav { margin-left: 0; }
+    #brains { grid-template-columns: 1fr; }
+    #history { grid-template-columns: 1fr; height: auto; }
+    #files { max-height: 40vh; }
+    .row { grid-template-columns: 56px 1fr auto; }
+    .row input[type=range] { grid-column: 2 / 4; grid-row: 2; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <b>NOVA</b><span id="sub">Control panel</span>
+  <nav>
+    <button data-tab="brains" aria-selected="true">Brains</button>
+    <button data-tab="history" aria-selected="false">History</button>
+  </nav>
+</header>
+<main>
+  <section id="brains"></section>
+  <section id="history" class="hidden">
+    <div id="list">
+      <input id="search" placeholder="Search conversations…" autocomplete="off">
+      <div class="opts"><span id="count"></span>
+        <label><input type="checkbox" id="empty"> Show greeting-only</label></div>
+      <div id="files"></div>
+    </div>
+    <article id="view"><div class="empty">Pick a conversation.</div></article>
+  </section>
+</main>
+<div id="toast"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => s.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const LANGS = { en: "English", fr: "French" };
+let S = null, files = [], loaded = {}, user = "";
+
+function toast(msg, err) {
+  const t = $("#toast"); t.textContent = msg; t.className = "show" + (err ? " err" : "");
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.className = "", 2200);
+}
+async function api(path, body) {
+  const r = await fetch("/panel/api/" + path, body === undefined ? {} :
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  if (!r.ok) throw new Error(await r.text() || r.statusText);
+  return r.headers.get("content-type")?.includes("json") ? r.json() : r.text();
+}
+
+// ---------- Tabs (remembered per browser) ----------
+function tab(name) {
+  document.querySelectorAll("nav button").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === name));
+  $("#brains").classList.toggle("hidden", name !== "brains");
+  $("#history").classList.toggle("hidden", name !== "history");
+  if (name === "history") loadHistory();
+  try { localStorage.setItem("nova-tab", name); } catch {}
+}
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => tab(b.dataset.tab));
+
+// ---------- Brains ----------
+function voiceLabel(v) {
+  const [p, n] = v.split("_"), accent = { a: "US", b: "UK", f: "FR" }[p[0]] || "", g = p[1] === "f" ? "♀" : "♂";
+  return `${n[0].toUpperCase() + n.slice(1)} · ${accent} ${g}`;
+}
+function renderBrains() {
+  $("#brains").innerHTML = Object.entries(S.brains).map(([key, b]) => `
+    <div class="brain ${key === S.current ? "on" : ""}" data-key="${key}">
+      ${key === S.current ? `<div class="tag">● Active</div>` : ""}
+      <div class="core">Core · ${esc(b.label)}</div>
+      <input class="name" value="${esc(b.name)}" maxlength="30" spellcheck="false" aria-label="Name">
+      ${Object.keys(S.voices).map(lang => {
+        const v = b.voices[lang] || {};
+        return `<div class="row" data-lang="${lang}">
+          <label>${LANGS[lang] || lang}</label>
+          <select class="voice" aria-label="${LANGS[lang]} voice">${S.voices[lang].map(o =>
+            `<option value="${o}" ${o === v.voice ? "selected" : ""}>${voiceLabel(o)}</option>`).join("")}</select>
+          <input type="range" class="speed" min="0.6" max="1.5" step="0.05" value="${v.speed || 1}"
+                 title="Speed ${v.speed || 1}" aria-label="Speed">
+          <button class="btn icon play" title="Hear it">▶</button>
+        </div>`;
+      }).join("")}
+      <div class="foot">
+        <small>${esc(b.provider)} · ${esc(b.model)}</small>
+        <button class="btn switch" ${key === S.current ? "disabled" : ""}>${key === S.current ? "In use" : "Switch to " + esc(b.name)}</button>
+      </div>
+    </div>`).join("");
+
+  document.querySelectorAll(".brain").forEach(card => {
+    const key = card.dataset.key, name = card.querySelector(".name");
+    const saveName = async () => {
+      const v = name.value.trim();
+      if (!v) { name.value = S.brains[key].name; return; }
+      if (v === S.brains[key].name) return;
+      try { S = await api("brain/" + key, { name: v }); renderBrains(); toast(`Renamed to ${v}`); }
+      catch (e) { toast(e.message, true); }
+    };
+    name.onblur = saveName;
+    name.onkeydown = e => { if (e.key === "Enter") name.blur(); if (e.key === "Escape") { name.value = S.brains[key].name; name.blur(); } };
+    card.querySelectorAll(".row").forEach(row => {
+      const lang = row.dataset.lang, sel = row.querySelector(".voice"), sp = row.querySelector(".speed");
+      const save = async (what) => {
+        try { S = await api("brain/" + key, { voices: { [lang]: what } }); toast("Voice saved"); }
+        catch (e) { toast(e.message, true); }
+      };
+      sel.onchange = () => { save({ voice: sel.value }); play(); };
+      sp.onchange = () => { sp.title = "Speed " + sp.value; save({ speed: +sp.value }); };
+      const play = async () => {
+        const r = await api("preview", { brain: key, lang, voice: sel.value, speed: +sp.value }).catch(e => ({ why: e.message }));
+        if (!r.ok) toast(r.why === "busy" ? `${S.brains[S.current].name} is busy, try again in a moment` : r.why, true);
+      };
+      row.querySelector(".play").onclick = play;
+    });
+    card.querySelector(".switch").onclick = async () => {
+      await api("switch/" + key, {}); toast(`Switching to ${S.brains[key].name}…`);
+      setTimeout(loadState, 900);
+    };
+  });
+}
+async function loadState() {
+  S = await api("state"); user = S.user;
+  $("#sub").textContent = `Control panel · ${S.brains[S.current]?.name || ""} active`;
+  if (!document.activeElement?.closest(".brain")) renderBrains();  // don't clobber a field being edited
+}
+
+// ---------- History ----------
+function when(file) {  // 2026-11-09_2028.md -> Sun 9 Nov 2026 · 20:28
+  const m = file.match(/^(\d{4})-(\d\d)-(\d\d)_(\d\d)(\d\d)/);
+  if (!m) return file;
+  const d = new Date(+m[1], m[2] - 1, +m[3]);
+  return d.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short", year: "numeric" }) + ` · ${m[4]}:${m[5]}`;
+}
+function renderFiles() {
+  const q = $("#search").value.trim().toLowerCase();
+  const all = $("#empty").checked;
+  const shown = files.filter(f => (all || f.first) && !q || q && (f.first + " " + f.with.join(" ") + " " + (loaded[f.file] || "")).toLowerCase().includes(q));
+  $("#files").innerHTML = shown.length ? shown.map(f => `
+    <div class="file ${f.file === renderFiles.on ? "on" : ""}" data-file="${f.file}">
+      <div class="when"><span>${when(f.file)}</span><span>${f.with.map(esc).join(", ")}</span></div>
+      <div class="first">${esc(f.first || "(system only)")}</div>
+    </div>`).join("") : `<div class="empty">${files.length ? "No match." : "No conversations yet."}</div>`;
+  document.querySelectorAll(".file").forEach(el => el.onclick = () => openFile(el.dataset.file));
+  $("#count").textContent = `${shown.length} conversation${shown.length === 1 ? "" : "s"}`;
+}
+async function loadHistory() {
+  files = await api("history");
+  renderFiles();
+  if (!renderFiles.on && files.length) openFile((files.find(f => f.first) || files[0]).file);
+  // fetch texts in the background so the search also looks inside conversations
+  for (const f of files) if (!(f.file in loaded)) api("history/" + f.file).then(t => { loaded[f.file] = t; }).catch(() => {});
+}
+async function openFile(file) {
+  renderFiles.on = file; renderFiles();
+  const text = loaded[file] ??= await api("history/" + file);
+  const out = [];
+  for (const line of text.split(/\n\n+/).map(s => s.trim()).filter(Boolean)) {
+    let m;
+    if ((m = line.match(/^# (.*)/))) out.push(`<h2>${esc(m[1])}</h2>`);
+    else if ((m = line.match(/^\*\*(\d\d:\d\d) ([^:*]+):\*\* ?([\s\S]*)$/))) {
+      let [, t, who, body] = m, note = "";
+      const n = body.match(/\s*_\((.*)\)_$/);
+      if (n) { note = n[1]; body = body.slice(0, n.index); }
+      out.push(`<div class="msg ${who === user ? "you" : "ai"}"><time>${t}</time><div>
+        <div class="who">${esc(who)}</div><div class="text">${esc(body)}</div>
+        ${note ? `<div class="note">${esc(note)}</div>` : ""}</div></div>`);
+    } else if ((m = line.match(/^_(\d\d:\d\d) ([\s\S]*)_$/))) out.push(`<div class="sys">${m[1]} · ${esc(m[2])}</div>`);
+    else out.push(`<div class="sys">${esc(line)}</div>`);
+  }
+  $("#view").innerHTML = out.join("");
+  $("#view").scrollTop = 0;
+}
+$("#search").oninput = renderFiles;
+$("#empty").onchange = renderFiles;
+
+// ---------- Start ----------
+loadState().catch(e => toast("Nova is not reachable: " + e.message, true));
+setInterval(() => loadState().catch(() => {}), 4000);  // see voice/brain switches made elsewhere
+let first = location.hash.slice(1);
+if (!["brains", "history"].includes(first)) {
+  first = "brains";
+  try { first = localStorage.getItem("nova-tab") || first; } catch {}
+}
+tab(first);
+</script>
+</body>
+</html>

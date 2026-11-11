@@ -1,9 +1,27 @@
 {
   "name": "Nova",
   "user": "Alex",
-  "brain": "claude",
-  "claude_model": "sonnet",
-  "ollama_model": "qwen3:8b",
+  "brain": "qwen",
+  "brains": {
+    "claude": {
+      "name": "Nova",
+      "provider": "claude",
+      "model": "sonnet",
+      "label": "Claude"
+    },
+    "qwen": {
+      "name": "Lilith",
+      "provider": "ollama",
+      "model": "huihui_ai/qwen3.5-abliterated:9b",
+      "label": "Qwen 3.5 uncensored",
+      "num_ctx": 16384,
+      "voices": {
+        "en": {
+          "voice": "af_bella"
+        }
+      }
+    }
+  },
   "coding": true,
   "access": "home",
   "project_dir": "~/dev/sandbox/nova-lab",

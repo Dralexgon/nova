@@ -19,7 +19,8 @@ from aiohttp import WSMsgType, web
 
 from audio import MIC_SR, Ears, Mic, Mouth, Player, speakable
 import theme
-from brain import make_brain
+from brain import ai_name, brain_voices, brains, current_brain, make_brain
+from panel import Panel
 from transcript import Transcript
 from tray import Tray
 
@@ -31,6 +32,14 @@ SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
 SOCK = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "nova.sock"
 STATE = Path.home() / ".cache" / "nova" / "state.json"  # carried across self-restarts
 RESUMED = bool(os.environ.get("NOVA_RESUMED"))
+
+
+def save_config(**changes):
+    """Remember settings across restarts: update CFG and config.json."""
+    CFG.update(changes)
+    text = json.dumps(json.loads((BASE / "config.json").read_text()) | changes,
+                      indent=2, ensure_ascii=False)
+    (BASE / "config.json").write_text(text + "\n")
 
 
 class Markers:
@@ -65,7 +74,7 @@ class Markers:
 class Nova:
     def __init__(self):
         print("loading voice…", flush=True)
-        self.mouth = Mouth(BASE, CFG["voices"])
+        self.mouth = Mouth(BASE, brain_voices(CFG))
         self.player = Player()
         self.mic = Mic()
         print("loading ears…", flush=True)
@@ -74,13 +83,14 @@ class Nova:
         if RESUMED and STATE.exists():
             state = json.loads(STATE.read_text())
         self.brain = make_brain(CFG, BASE, resume=state.get("session_id"))
-        self.history = Transcript(BASE / "history", CFG["name"], CFG["user"], state.get("history"))
+        self.history = Transcript(BASE / "history", ai_name(CFG), CFG["user"], state.get("history"))
         self.clients: set[web.WebSocketResponse] = set()
         self.faces: set[asyncio.StreamWriter] = set()  # Quickshell face(s) on the Unix socket
         self.mode = state.get("mode", "full")
         self.quit = asyncio.Event()
-        self.tray = Tray(self, CFG["name"])
+        self.tray = Tray(self, ai_name(CFG))
         self.tray.follow_theme = bool(CFG.get("follow_theme", True))
+        self.tray.brains, self.tray.brain = brains(CFG), CFG.get("brain")
         self.state = "idle"
         self.listening = False
         self.ptt_since, self.ptt_up_ignored = 0.0, False  # see ptt()
@@ -114,8 +124,9 @@ class Nova:
             self.tray.update(mode=mode)
 
     def hello(self) -> dict:
-        return {"t": "hello", "name": CFG["name"], "state": self.state, "mode": self.mode,
-                "brain": CFG["brain"], "coding": bool(CFG.get("coding")),
+        return {"t": "hello", "name": ai_name(CFG), "state": self.state, "mode": self.mode,
+                "brain": current_brain(CFG).get("label", CFG["brain"]),
+                "coding": bool(CFG.get("coding")) and current_brain(CFG)["provider"] == "claude",
                 "theme": self.palette()}
 
     # ---------- Theme ----------
@@ -129,10 +140,7 @@ class Nova:
         if which not in ("toggle", "desktop", "default") or follow == self.follow_theme:
             return
         self.follow_theme = follow
-        CFG["follow_theme"] = follow  # remembered across restarts
-        text = json.dumps(json.loads((BASE / "config.json").read_text()) | {"follow_theme": follow},
-                          indent=2, ensure_ascii=False)
-        (BASE / "config.json").write_text(text + "\n")
+        save_config(follow_theme=follow)  # remembered across restarts
         await self.send(t="theme", v=self.palette())
         self.tray.update(follow_theme=follow)
 
@@ -159,6 +167,8 @@ class Nova:
             await self.set_theme(m.get("v", "toggle"))
         elif t == "new":
             await self.new_conversation()
+        elif t == "brain":
+            await self.set_brain(m.get("v", "next"))
         elif t == "quit":
             await self.interrupt()
             await self.send(t="quit")
@@ -171,6 +181,10 @@ class Nova:
             await self.set_mode("toggle")
         elif action == "theme":
             await self.set_theme("toggle")
+        elif action == "panel":
+            await self.open_panel()
+        elif action.startswith("brain:"):
+            await self.set_brain(action[6:])
         else:
             await self.handle({"t": action})
 
@@ -294,6 +308,10 @@ class Nova:
             asyncio.create_task(self.restart())
         elif action == "new-conversation":  # not awaited: it cancels the turn running this
             asyncio.create_task(self.new_conversation())
+        elif action.startswith("rename:"):
+            await self.rename(action[7:])
+        elif action.startswith("brain:"):  # same: the switch cancels this turn
+            asyncio.create_task(self.set_brain(action[6:].strip()))
         elif action.startswith("open:"):
             target = action[5:].strip()
             if target.startswith(("http://", "https://")) or Path(target).expanduser().exists():
@@ -380,6 +398,62 @@ class Nova:
         self.turn = asyncio.create_task(self.converse(system=True, typed=(
             f"[system] {CFG['user']} just started a new conversation. Tell them in one short "
             "sentence that you are starting fresh.")))
+
+    # ---------- Brain switch ----------
+    async def set_brain(self, name: str):
+        """Switch model ("next" cycles). Conversations don't carry across models, so this
+        starts a new one with the new brain (memory/ is kept). Tray, B key, POST /api/brain
+        and [[brain:NAME]] all come here. The choice is saved as `brain` in config.json."""
+        names = list(brains(CFG))
+        if name in ("next", "toggle"):
+            cur = CFG.get("brain")
+            name = names[(names.index(cur) + 1) % len(names)] if cur in names else names[0]
+        if name not in names or name == CFG.get("brain"):
+            return
+        turn = self.turn
+        await self.interrupt()
+        if turn and not turn.done():
+            await asyncio.wait({turn})
+        self.history.new(self.brain.session_id)
+        await self.brain.close()
+        save_config(brain=name)
+        self.brain = make_brain(CFG, BASE)
+        label = current_brain(CFG).get("label", name)
+        print("brain:", name, flush=True)
+        self.player.reset_transcript()
+        self.shown = ""
+        await self.send(t="clear")
+        await self.apply_identity()
+        self.tray.update(brain=name)
+        self.turn = asyncio.create_task(self.converse(system=True, typed=(
+            f"[system] {CFG['user']} just switched to you, {ai_name(CFG)} (running on "
+            f"{label}). Greet them in one short sentence, in your own words.")))
+
+    async def apply_identity(self):
+        """The current brain's name and voice, everywhere they show."""
+        self.mouth.voices = brain_voices(CFG)
+        self.history.ai = ai_name(CFG)
+        self.tray.update(name=ai_name(CFG))
+        await self.send(**self.hello())  # faces show the new name and core
+
+    async def open_panel(self):
+        """The control panel (names, voices, brains, history) in the browser."""
+        port = int(os.environ.get("NOVA_PORT", CFG["port"]))
+        subprocess.Popen(["xdg-open", f"http://127.0.0.1:{port}/panel"],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True, env=clean_env())
+        await self.set_mode("mini")
+
+    async def rename(self, new: str):
+        """[[rename:NAME]]: give the current brain a new name (saved in its preset)."""
+        new = " ".join(new.split()).strip(" .,!?\"'")[:30]
+        if not new or new == ai_name(CFG):
+            return
+        CFG["brains"][CFG["brain"]]["name"] = new
+        save_config(brains=CFG["brains"])
+        print("renamed:", new, flush=True)
+        self.brain.refresh()
+        await self.apply_identity()
 
     # ---------- One conversation turn ----------
     async def converse(self, audio=None, typed=None, system=False, lang=None):
@@ -482,7 +556,8 @@ class Nova:
         return ws
 
     async def api(self, request):
-        """Global shortcuts: POST /api/{talk,talk-down,talk-up,stop,toggle,mini,full,new,quit,theme,theme-desktop,theme-default}."""
+        """Global shortcuts: POST /api/{talk,talk-down,talk-up,stop,toggle,mini,full,new,quit,
+        theme,theme-desktop,theme-default,brain,brain-NAME,panel}."""
         cmd = request.match_info["cmd"]
         if cmd == "talk":
             await self.ptt_toggle()
@@ -494,10 +569,15 @@ class Nova:
             await self.set_mode(cmd)
         elif cmd in ("theme", "theme-desktop", "theme-default"):
             await self.set_theme(cmd[6:] or "toggle")
+        elif cmd == "panel":
+            await self.open_panel()
+        elif cmd == "brain" or cmd.startswith("brain-"):
+            await self.set_brain(cmd[6:] or "next")
         else:
             raise web.HTTPNotFound()
         return web.json_response({"state": self.current_state(), "mode": self.mode,
-                                  "theme": "desktop" if self.follow_theme else "default"})
+                                  "theme": "desktop" if self.follow_theme else "default",
+                                  "brain": CFG.get("brain")})
 
 
 FIREFOX_PREFS = """
@@ -552,6 +632,7 @@ async def main():
     app = web.Application()
     app.router.add_get("/ws", nova.ws_handler)
     app.router.add_post("/api/{cmd}", nova.api)
+    Panel(nova, CFG, save_config, BASE).routes(app)  # before the static route at /
     app.router.add_get("/", lambda r: web.FileResponse(BASE / "web" / "index.html"))
     app.router.add_static("/", BASE / "web")
     runner = web.AppRunner(app)

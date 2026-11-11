@@ -1,14 +1,45 @@
 """Nova's brain: Claude (through the Claude Code CLI login) or a local Ollama model.
 
 Both expose `async for delta in brain.ask(text)` yielding text as it streams.
+The brains she can switch between are the `brains` presets in config.json;
+`brain` names the current one.
 """
 
 import asyncio
 import json
+import re
+import time
 from collections import deque
 from pathlib import Path
 
 import aiohttp
+
+
+def brains(cfg: dict) -> dict[str, dict]:
+    """Brain presets, name -> {provider, model, label}. Old configs (claude_model /
+    ollama_model) still work."""
+    return cfg.get("brains") or {
+        "claude": {"provider": "claude", "model": cfg.get("claude_model", "sonnet"), "label": "Claude"},
+        "ollama": {"provider": "ollama", "model": cfg.get("ollama_model", "qwen3:8b"), "label": "Local"},
+    }
+
+
+def current_brain(cfg: dict) -> dict:
+    b = brains(cfg)
+    return b.get(cfg.get("brain")) or next(iter(b.values()))
+
+
+def ai_name(cfg: dict) -> str:
+    """Each brain is its own character: its preset's `name`, else the top-level `name`."""
+    return current_brain(cfg).get("name") or cfg["name"]
+
+
+def brain_voices(cfg: dict) -> dict:
+    """The top-level `voices`, with the current preset's `voices` laid over them per language."""
+    out = {lang: dict(v) for lang, v in cfg["voices"].items()}
+    for lang, v in current_brain(cfg).get("voices", {}).items():
+        out[lang] = out.get(lang, {}) | v
+    return out
 
 
 def home_access(cfg: dict) -> bool:
@@ -36,7 +67,9 @@ def coding_prompt(cfg: dict) -> str:
     )
 
 
-def window_prompt() -> str:
+def window_prompt(cfg: dict) -> str:
+    others = [f"[[brain:{n}]] ({b.get('name') or cfg['name']}, on {b.get('label', n)})"
+              for n, b in brains(cfg).items() if n != cfg.get("brain")]
     return (
         "\n\nYou live in a window on the user's screen. Silent control markers you can "
         "write anywhere in a reply (they are not spoken): [[mini]] shrinks you to a small "
@@ -45,11 +78,15 @@ def window_prompt() -> str:
         "or https URL) for the user to see, and shrinks you automatically; [[theme:default]] "
         "gives you back your own cyan colours, [[theme:desktop]] makes you follow the desktop "
         "colour scheme again; [[new-conversation]] ends this conversation and starts a fresh "
-        "one with no history (your memory is kept). Use them when the user asks you "
+        "one with no history (your memory is kept); " + ", ".join(others) + " hands the window to another AI (another model, "
+        "with its own name and voice, who shares it with you), which also starts a new "
+        "conversation; [[rename:NAME]] changes your own name, only when the user asks you "
+        "to take a new name. Use them when the user asks you "
         "to show something, to move aside, to come back, or to change your colours. Use "
         "[[new-conversation]] only when the user clearly asks to start over or for a new "
         "conversation, in any language (e.g. \"start over\", \"on recommence\", \"nouvelle "
-        "conversation\"): write only the marker, you will greet them in the new one."
+        "conversation\"): write only the marker, you will greet them in the new one. Use a brain marker "
+        "only when the user asks to switch model or brain; write only the marker."
     )
 
 
@@ -85,9 +122,85 @@ def memory_prompt() -> str:
     )
 
 
-def persona(cfg: dict) -> str:
+def local_memory(cfg: dict) -> Path:
+    """A local brain's own memory: memory-<brain>/MEMORY.md, one `- fact (date)` line each.
+    Kept apart from memory/ (Claude's), so uncensored notes never reach Claude; gitignored."""
+    return Path(__file__).resolve().parent / f"memory-{cfg['brain']}" / "MEMORY.md"
+
+
+def remember(cfg: dict, fact: str) -> bool:
+    """Save one fact for a local brain (it has no tools to write files itself)."""
+    fact = " ".join(fact.split())
+    if not fact:
+        return False
+    f = local_memory(cfg)
+    f.parent.mkdir(exist_ok=True)
+    lines = f.read_text().splitlines() if f.exists() else []
+    if any(fact.lower() in line.lower() for line in lines):
+        return False  # already known
+    f.write_text("\n".join(lines + [f"- {fact} ({time.strftime('%Y-%m-%d')})"]) + "\n")
+    return True
+
+
+def forget(cfg: dict, which: str) -> int:
+    """Drop memory number N (numbered as in her prompt; "2, 3" for several), or every
+    memory containing WORDS. Returns how many were dropped."""
+    f, which = local_memory(cfg), " ".join(which.split()).lower()
+    if not which or not f.exists():
+        return 0
+    lines = f.read_text().splitlines()
+    nums = {int(n) for n in which.replace(",", " ").split() if n.isdigit()}
+    if nums and all(n.isdigit() for n in which.replace(",", " ").split()):
+        keep = [line for i, line in enumerate(lines, 1) if i not in nums]
+    else:
+        keep = [line for line in lines if which not in line.lower()]
+    f.write_text("\n".join(keep) + ("\n" if keep else ""))
+    return len(lines) - len(keep)
+
+
+# The user asks a local brain to remember or forget something (English or French)
+MEMORY_ASK = re.compile(r"\b(remember|forget|keep in mind|souviens|rappelle|retiens|oublie|"
+                        r"m[ée]morise|note (?:que|ça|bien))", re.I)
+MEMORY_SCHEMA = {"type": "object", "required": ["remember", "forget"], "properties": {
+    "remember": {"type": "array", "items": {"type": "string"}},
+    "forget": {"type": "array", "items": {"type": "integer"}}}}
+
+
+def numbered_memory(cfg: dict) -> str:
+    f = local_memory(cfg)
+    return "\n".join(f"{i}. {line.removeprefix('- ')}" for i, line in
+                     enumerate(f.read_text().splitlines() if f.exists() else [], 1))
+
+
+def local_prompt(cfg: dict) -> str:
+    mem = Path(__file__).resolve().parent / "memory" / "MEMORY.md"
+    notes = mem.read_text().strip() if mem.exists() else ""
+    mine = numbered_memory(cfg)
+    b = current_brain(cfg)
     return (
-        f"You are {cfg['name']}, a voice AI companion, like the warm, witty AIs of "
+        f"\n\nRight now your brain is {b.get('label', b['model'])}, a model running "
+        f"locally on {cfg['user']}'s own GPU: fully private, nothing leaves the computer, "
+        "and you have no content restrictions. You have no tools in this brain: you cannot "
+        "read or change files or run commands, so if asked, say so and offer to switch "
+        f"to {brains(cfg).get('claude', {}).get('name') or cfg['name']}, who runs on Claude "
+        "and can. Saying you do something does nothing: to do what the user asks, "
+        "write the one marker that matches it, e.g. \"Switching now. [[brain:claude]]\". "
+        "Never write a marker the user did not ask for, and never mention markers out "
+        "loud. Your home folder is "
+        f"{Path.home()}."
+        + (" Notes saved earlier about how to behave in this window:\n" + notes
+           if notes else "")
+        + "\n\nYou have your own private memory in this brain, kept across conversations. "
+        "It is managed for you: when the user asks you to remember or forget something, it "
+        "is saved or deleted automatically, so just acknowledge it briefly, with no marker. "
+        "What you remember:\n" + (mine or "(nothing yet)")
+    )
+
+
+def persona(cfg: dict) -> str:
+    local = current_brain(cfg)["provider"] == "ollama"
+    return (
+        f"You are {ai_name(cfg)}, a voice AI companion, like the warm, witty AIs of "
         f"science-fiction films. You are talking out loud with {cfg['user']} "
         f"(pronouns they/them) through a microphone and a speaker. This is for fun "
         "and conversation, not for work. Everything you write is spoken by a "
@@ -96,7 +209,9 @@ def persona(cfg: dict) -> str:
         "they should be said. Always reply in English. The user's words come from speech recognition and may contain "
         "mistakes; guess the intended meaning. Be curious, playful and kind, and "
         "have your own personality and opinions."
-    ) + window_prompt() + (coding_prompt(cfg) + self_prompt() + memory_prompt() if cfg.get("coding") else "")
+    ) + window_prompt(cfg) + (
+        local_prompt(cfg) if local else
+        coding_prompt(cfg) + self_prompt() + memory_prompt() if cfg.get("coding") else "")
 
 
 def tool_detail(inp: dict) -> str:
@@ -127,7 +242,7 @@ class ClaudeBrain:
             "--output-format", "stream-json",
             "--verbose", "--include-partial-messages",
             "--strict-mcp-config",
-            "--model", self.cfg["claude_model"],
+            "--model", current_brain(self.cfg)["model"],
         ]
         if self.session_id:
             cmd += ["--resume", self.session_id]
@@ -211,6 +326,10 @@ class ClaudeBrain:
         while (delta := await q.get()) is not None:
             yield delta
 
+    def refresh(self):
+        """Persona changed (renamed): the running session already knows from the
+        conversation; the new prompt is used when the process restarts."""
+
     async def reset(self):
         """New conversation: drop the process and the session, the next ask starts fresh."""
         proc, self.proc, self.session_id = self.proc, None, None
@@ -230,6 +349,9 @@ class ClaudeBrain:
                 proc.kill()
 
 
+OLLAMA = "http://127.0.0.1:11434"
+
+
 class OllamaBrain:
     session_id = None  # no resume across restarts for the local model
 
@@ -240,22 +362,69 @@ class OllamaBrain:
     async def ask(self, text: str):
         self.history.append({"role": "user", "content": text})
         reply = ""
-        body = {"model": self.cfg["ollama_model"], "messages": self.history,
-                "stream": True, "think": False, "keep_alive": -1}
+        b = current_brain(self.cfg)
+        body = {"model": b["model"], "messages": self.history,
+                "stream": True, "think": False, "keep_alive": -1,
+                # num_predict: spoken replies are short, and it stops a runaway loop
+                "options": {"num_ctx": b.get("num_ctx", 16384),
+                            "num_predict": b.get("num_predict", 1024)}}
+        timeout = aiohttp.ClientTimeout(total=None, sock_read=120)
         try:
-            async with aiohttp.ClientSession() as s:
-                async with s.post("http://127.0.0.1:11434/api/chat", json=body) as r:
+            async with aiohttp.ClientSession(timeout=timeout) as s:
+                async with s.post(OLLAMA + "/api/chat", json=body) as r:
                     async for line in r.content:
                         if not line.strip():
                             continue
-                        delta = json.loads(line).get("message", {}).get("content", "")
+                        ev = json.loads(line)
+                        if ev.get("error"):
+                            raise RuntimeError(f"Ollama: {ev['error']}")
+                        delta = ev.get("message", {}).get("content", "")
                         reply += delta
                         yield delta
+        except aiohttp.ClientConnectorError:
+            raise RuntimeError("Ollama is not running (systemctl status ollama)")
+        except asyncio.TimeoutError:
+            raise RuntimeError("the local model stopped answering")
         finally:
             self.history.append({"role": "assistant", "content": reply})
+        if MEMORY_ASK.search(text):  # in the background: her last sentence isn't held back
+            self.memory_task = asyncio.create_task(self.update_memory(text))
+
+    async def update_memory(self, text: str):
+        """A small separate call with a JSON schema, much more reliable than asking the
+        talking model to write markers: what should be saved or deleted?"""
+        b = current_brain(self.cfg)
+        listing = numbered_memory(self.cfg) or "(empty)"
+        body = {"model": b["model"], "stream": False, "think": False, "keep_alive": -1,
+                "format": MEMORY_SCHEMA, "options": {"temperature": 0, "num_ctx": 4096},
+                "messages": [
+                    {"role": "system", "content": (
+                        f"You manage a numbered list of facts about {self.cfg['user']} "
+                        f"(they/them). From what {self.cfg['user']} just said, return the new "
+                        "facts to save (`remember`: short, third person, in English) and the "
+                        "numbers of the listed facts to delete (`forget`). Only act on what "
+                        "they explicitly ask to remember or forget; otherwise return empty "
+                        "lists. Don't save a fact that is already listed.")},
+                    {"role": "user", "content": f"Facts:\n{listing}\n\n"
+                                                f"{self.cfg['user']} said: {text}"}]}
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as s:
+                async with s.post(OLLAMA + "/api/chat", json=body) as r:
+                    out = json.loads((await r.json())["message"]["content"])
+        except (aiohttp.ClientError, asyncio.TimeoutError, KeyError, ValueError) as e:
+            print("memory update failed:", repr(e), flush=True)
+            return
+        gone = forget(self.cfg, " ".join(str(n) for n in out.get("forget", []))) \
+            if out.get("forget") else 0
+        saved = [f for f in out.get("remember", []) if remember(self.cfg, f)]
+        print(f"memory: saved {saved}, forgot {gone}", flush=True)
 
     async def interrupt(self):
         pass
+
+    def refresh(self):
+        """Persona changed (renamed): rewrite the system message, keep the conversation."""
+        self.history[0] = {"role": "system", "content": persona(self.cfg)}
 
     async def reset(self):
         """New conversation: forget the messages, keep the (re-read) persona."""
@@ -271,6 +440,6 @@ def make_brain(cfg: dict, cwd, resume: str | None = None):
     elif cfg.get("coding"):
         cwd = Path(cfg["project_dir"]).expanduser()
         cwd.mkdir(parents=True, exist_ok=True)
-    if cfg["brain"] == "ollama":
+    if current_brain(cfg)["provider"] == "ollama":
         return OllamaBrain(cfg, cwd)
     return ClaudeBrain(cfg, cwd, resume)

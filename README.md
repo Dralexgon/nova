@@ -4,7 +4,8 @@ A voice-only sci-fi AI companion. Tap or hold **Space**, talk, and Nova answers
 out loud while a reactive orb shows her listening, thinking and speaking.
 
 - Ears: faster-whisper (`small`, CPU)
-- Brain: Claude via the Claude Code CLI login (`claude -p`, no tools), or local Ollama
+- Brain: switchable (see Brains): Claude via the Claude Code CLI login (`claude -p`), or a local
+  uncensored model through Ollama (Qwen 3.5 9B abliterated)
 - Voice: Kokoro-82M (`af_heart` English, `ff_siwis` French)
 - Face: Quickshell overlay (`face/`): a GPU shader orb on a Wayland layer surface, full screen or a
   floating mini orb; the old web page (`web/`) still works in a browser at http://127.0.0.1:8765
@@ -20,7 +21,7 @@ Controls:
   `POST /api/talk` are one-shot toggles.
 - `SUPER + Space`: talk from anywhere
 - Full screen: Space to talk, Esc to stop her, M to go mini, T to switch theme, N for a new
-  conversation, Ctrl+Q to quit
+  conversation, B to switch brain, Ctrl+Q to quit
 - Mini orb: click or hold the mouse on it to talk, double-click to go full screen; the rest is click-through
 - Subtitles: your words appear live while you talk (a quick draft, then the exact text when you
   release), and hers appear word by word in step with her voice, in full screen and under the mini orb
@@ -34,6 +35,45 @@ Controls:
   over" (she writes `[[new-conversation]]`). It stops her, drops the Claude session (no resume; Ollama
   forgets its messages), clears the subtitles and she says she starts fresh. Her `memory/` is kept.
   Everything goes through `Nova.new_conversation()`.
+
+## Control panel
+Tray menu "Control panel…" (or `POST /api/panel`) opens http://127.0.0.1:8765/panel in the browser
+and shrinks her to the mini orb. `panel.py` serves it, `web/panel.html` is the page.
+- Brains: one card per brain: rename it, pick its voice and speed per language (▶ plays a short
+  hello in that voice; picking a voice plays it too), switch to it. Changes are saved in
+  `config.json` and show live (name on her face and in the tray, voice on her next sentence).
+- History: every transcript in `history/`, newest first, opened as a chat; search looks inside
+  conversations too. Greeting-only sessions are hidden unless "Show greeting-only" is ticked.
+  `/panel#history` opens this tab directly.
+- Only answers requests addressed to 127.0.0.1/localhost, and writes only as JSON, so other web
+  pages can't read your transcripts or change settings.
+
+## Brains
+Nova can run on different models, set as presets in `config.json`'s `brains` (`brain` is the
+current one, saved when you switch). Each brain is its own character with its own `name` and
+`voices` (laid over the top-level `voices`, per language), both editable in the control panel or
+by asking her (`[[rename:NAME]]`):
+- `claude` (**Nova**, voice `af_heart`): Claude through the Claude Code CLI, with tools (coding, self-modification, memory).
+- `qwen` (**Lilith**, voice `af_bella`): `huihui_ai/qwen3.5-abliterated:9b` on Ollama (5.9 GB on the GPU with a 16k context, about
+  half a second per reply): an uncensored (abliterated) Qwen 3.5, fully local and private, run
+  with thinking off. No tools: she can't edit files, run commands or restart herself, but she
+  reads her memory index and still uses the window markers. She has her own memory, apart from
+  Claude's, in `memory-qwen/MEMORY.md` (one line per fact, gitignored; edit it by hand freely).
+  When you ask her to remember or forget something ("remember", "forget", "souviens-toi",
+  "oublie"…), the backend makes one small extra call to the model with a JSON schema (facts to
+  save, numbers to delete) and applies it: a 9B model is not reliable at writing markers while
+  talking. `OllamaBrain.update_memory()`. The list is in her
+  prompt at the start of every conversation, so uncensored notes never reach Claude. Her
+  conversation itself is not kept across a quit (only Claude can self-restart). Pull it with
+  `ollama pull huihui_ai/qwen3.5-abliterated:9b`. (Gemma 4 12B abliterated was tried and dropped: it
+  keeps "thinking" even with thinking off, and Ollama hides that, so she went silent.)
+
+Switch with the tray menu (one radio item per brain), B in full screen (cycles), `POST /api/brain`
+(cycles) or `POST /api/brain-<name>`, or by asking her (`[[brain:<name>]]`). Conversations don't
+carry across models, so a switch starts a new conversation (the old transcript is archived, her
+`memory/` is kept) and she says which brain she is on. All in `Nova.set_brain()`.
+To add a model, add a preset: `{"provider": "ollama" | "claude", "model": …, "label": …}`
+(optional for Ollama: `num_ctx`, default 16384; `num_predict`, the reply cap, default 1024).
 
 ## History
 Each conversation is saved as a readable Markdown transcript in `history/` (gitignored, it is
@@ -70,20 +110,21 @@ saved as `follow_theme` in `config.json`.
 `app.py` is the backend (ears, brain, voice). Faces are separate clients:
 - `face/` (Quickshell) talks JSON lines over `$XDG_RUNTIME_DIR/nova.sock`
 - `web/` (browser) talks the same messages over `ws://127.0.0.1:8765/ws`
-- HTTP: `POST /api/{talk,talk-down,talk-up,stop,toggle,mini,full,new,quit,theme,theme-desktop,theme-default}` (the first ones are used by the Hyprland binds)
+- HTTP: `POST /api/{talk,talk-down,talk-up,stop,toggle,mini,full,new,quit,theme,theme-desktop,theme-default,brain,brain-<name>}` (the first ones are used by the Hyprland binds)
 
 Shaders: edit `face/shaders/orb.frag`, then `nix-shell --run face/build-shaders.sh`
 (Quickshell reloads it live).
 
 ## Coding
-With `"coding": true`, Nova has the normal Claude Code tools. `"access": "home"` (current): she
+With `"coding": true` (Claude brain only), Nova has the normal Claude Code tools. `"access": "home"` (current): she
 works in your home folder, in Claude Code auto mode (risky actions are reviewed). `"access": "project"`: only in `project_dir`
 (default `~/dev/sandbox/nova-lab`). Edits are auto-accepted only inside it, and Bash runs in
 Claude Code's sandbox, which can only write inside it. Interrupting her (Space/Esc) stops
 the work, not just the voice.
 
 ## Config (`config.json`)
-- `brain`: `claude` or `ollama`; `claude_model` (`sonnet`, `haiku`, `opus`); `ollama_model`
+- `brain`: the current brain preset; `brains`: the presets (see Brains). For Claude, `model` is
+  `sonnet`, `haiku` or `opus`
 - `name`, `user`: persona names
 - `voices`: Kokoro voice per language
 - `whisper_model`: `small` (default), `base` (faster), `medium` (more accurate)

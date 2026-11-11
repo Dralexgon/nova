@@ -149,6 +149,7 @@ addEventListener("keydown", e => {
   if (e.code === "Escape") send({ t: "stop" });
   if (e.code === "KeyT" && !e.repeat) send({ t: "theme", v: "toggle" });
   if (e.code === "KeyN" && !e.repeat) send({ t: "new" });
+  if (e.code === "KeyB" && !e.repeat) send({ t: "brain", v: "next" });
 });
 addEventListener("keyup", e => { if (e.code === "Space") { e.preventDefault(); up(); } });
 cv.addEventListener("pointerdown", down);

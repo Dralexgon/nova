@@ -157,6 +157,7 @@ ShellRoot {
                 else if (e.key === Qt.Key_M) root.send({ t: "mode", v: "mini" });
                 else if (e.key === Qt.Key_T) root.send({ t: "theme", v: "toggle" });
                 else if (e.key === Qt.Key_N) root.send({ t: "new" });
+                else if (e.key === Qt.Key_B) root.send({ t: "brain", v: "next" });
                 else if (e.key === Qt.Key_Q && (e.modifiers & Qt.ControlModifier)) root.send({ t: "quit" });
                 e.accepted = true;
             }

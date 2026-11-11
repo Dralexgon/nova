@@ -3,7 +3,7 @@
 Same design as nixcfg's tray (~/dotfiles/tools/nixcfg/tray.py), but running in the
 backend's own asyncio loop. The icon is a tiny orb drawn here, tinted by Nova's state.
 Clicking it switches Nova between full screen and the mini orb; its menu can also
-talk, stop, start a new conversation, switch the theme or quit.
+talk, stop, start a new conversation, switch the brain (model) or the theme, or quit.
 """
 
 import asyncio
@@ -25,7 +25,8 @@ LABELS = {
 }
 
 # Menu item ids (0 is the root).
-SHOW, MINI, TALK, STOP, SEP, QUIT, THEME, NEW = 1, 2, 3, 4, 5, 6, 7, 8
+SHOW, MINI, TALK, STOP, SEP, QUIT, THEME, NEW, BSEP, PANEL = 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+BRAIN0 = 100  # one radio item per brain preset: BRAIN0 + its index
 
 
 def orb_pixmap(size: int, rgb: tuple[int, int, int]) -> list:
@@ -109,6 +110,10 @@ class Item(ServiceInterface):
     def NewToolTip(self):
         pass
 
+    @signal()
+    def NewTitle(self):
+        pass
+
 
 class Menu(ServiceInterface):
     """The smallest com.canonical.dbusmenu: a flat list of items."""
@@ -126,9 +131,16 @@ class Menu(ServiceInterface):
             TALK: {"label": Variant("s", "Send" if t.state == "listening" else "Talk")},
             STOP: {"label": Variant("s", "Stop"), "visible": Variant("b", busy and t.state != "listening")},
             NEW: {"label": Variant("s", "New conversation")},
+            BSEP: {"type": Variant("s", "separator")},
+            **{BRAIN0 + i: {"label": Variant("s", " · ".join(
+                                filter(None, (b.get("name"), b.get("label", n))))),
+                            "toggle-type": Variant("s", "radio"),
+                            "toggle-state": Variant("i", 1 if n == t.brain else 0)}
+               for i, (n, b) in enumerate(t.brains.items())},
             THEME: {"label": Variant("s", "Follow desktop theme"),
                     "toggle-type": Variant("s", "checkmark"),
                     "toggle-state": Variant("i", 1 if t.follow_theme else 0)},
+            PANEL: {"label": Variant("s", "Control panel…")},
             SEP: {"type": Variant("s", "separator")},
             QUIT: {"label": Variant("s", f"Quit {t.name}")},
         }
@@ -194,7 +206,9 @@ class Menu(ServiceInterface):
         return [self.revision, 0]
 
     def clicked(self, item: int) -> None:
-        action = {SHOW: "toggle", TALK: "talk", STOP: "stop", NEW: "new", THEME: "theme", QUIT: "quit"}.get(item)
+        action = {SHOW: "toggle", TALK: "talk", STOP: "stop", NEW: "new", THEME: "theme", PANEL: "panel", QUIT: "quit"}.get(item)
+        if not action and 0 <= item - BRAIN0 < len(self.tray.brains):
+            action = "brain:" + list(self.tray.brains)[item - BRAIN0]
         if action:
             self.tray.do(action)
 
@@ -206,6 +220,8 @@ class Tray:
         self.state = "idle"
         self.mode = "full"
         self.follow_theme = True
+        self.brains: dict[str, dict] = {}
+        self.brain = None
         self._pix: dict[str, list] = {}
 
     def pixmaps(self) -> list:
@@ -218,11 +234,20 @@ class Tray:
         asyncio.ensure_future(self.nova.tray_action(action))
 
     def update(self, state: str | None = None, mode: str | None = None,
-               follow_theme: bool | None = None) -> None:
+               follow_theme: bool | None = None, brain: str | None = None,
+               name: str | None = None) -> None:
         if follow_theme is not None:
             self.follow_theme = follow_theme
+        if brain is not None:
+            self.brain = brain
+        renamed = name is not None and name != self.name
+        if renamed:
+            self.name = name
         if not hasattr(self, "item"):
             return
+        if renamed:
+            self.item.NewTitle()
+            self.item.NewToolTip()
         if state and state != self.state:
             self.state = state
             self.item.NewIcon()
