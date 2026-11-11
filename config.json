@@ -43,5 +43,5 @@
   },
   "window": "quickshell",
   "port": 8765,
-  "follow_theme": false
+  "follow_theme": true
 }

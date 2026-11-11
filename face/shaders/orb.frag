@@ -16,6 +16,7 @@ layout(std140, binding = 0) uniform buf {
     float spectrum; // 0..1 how much the spectrum reacts
     float radius;   // orb core radius, in units of the item's smaller side
     float aspect;   // width / height
+    float spin;     // accumulated particle rotation phase (integral of 1 + energy*5)
     vec4 tint;
     vec4 b0; vec4 b1; vec4 b2; vec4 b3; vec4 b4; vec4 b5; vec4 b6; vec4 b7;
 };
@@ -145,13 +146,13 @@ void main() {
         float rings = 18.0;
         float ri = floor((r - 1.1) / 1.6 * rings);
         if (ri >= 0.0 && ri < rings) {
-            float sp = (hash(vec2(ri, 1.7)) - 0.5) * 0.25 * (1.0 + energy * 5.0);
+            float sp = (hash(vec2(ri, 1.7)) - 0.5) * 0.25;
             float cells = 36.0 + ri * 2.0;
-            float aa = mod(a + t * sp + PI, TAU) / TAU * cells;
+            float aa = mod(a + spin * sp + PI, TAU) / TAU * cells;
             vec2 cell = vec2(floor(aa), ri);
             float h = hash(cell);
             if (h > 0.68) {
-                float ca = (floor(aa) + 0.5) / cells * TAU - t * sp - PI;
+                float ca = (floor(aa) + 0.5) / cells * TAU - spin * sp - PI;
                 float cr = 1.1 + (ri + 0.5) / rings * 1.6 + 0.04 * sin(t * 0.7 + h * 10.0) + level * 0.25 * h;
                 vec2 dp = vec2(cos(ca), sin(ca)) * cr;
                 float d = length(p - dp);

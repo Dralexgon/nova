@@ -15,11 +15,11 @@ out loud while a reactive orb shows her listening, thinking and speaking.
 
 Controls:
 - `SUPER + A`: open Nova, then switch between full screen and the mini orb (top right)
-- Talking works the same on every talk key (Space, the mini orb, `SUPER + Space`): **hold** it and
+- Talking works the same on every talk key (Space, the mini orb, `F8`): **hold** it and
   she sends when you let go, or **tap** it and she keeps listening until your next press. A release
   within 0.35 s is a tap; recordings under 0.4 s are dropped (`Nova.ptt()`). The tray's "Talk" and
   `POST /api/talk` are one-shot toggles.
-- `SUPER + Space`: talk from anywhere
+- `F8`: talk from anywhere
 - Full screen: Space to talk, Esc to stop her, M to go mini, T to switch theme, N for a new
   conversation, B to switch brain, Ctrl+Q to quit
 - Mini orb: click or hold the mouse on it to talk, double-click to go full screen; the rest is click-through

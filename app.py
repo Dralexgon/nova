@@ -233,7 +233,7 @@ class Nova:
                             b=[round(x, 3) for x in bands] if bands else None)
 
     # ---------- Push to talk ----------
-    # Every talk key works the same way (Space, the orb, SUPER + Space): hold it and she sends
+    # Every talk key works the same way (Space, the orb, F8): hold it and she sends
     # when you let go, or tap it and she keeps listening until the next press.
     TAP_S = 0.35  # a release sooner than this is a tap
     MIN_AUDIO_S = 0.4  # shorter recordings (a stray tap, a double-click) are dropped
@@ -561,7 +561,7 @@ class Nova:
         cmd = request.match_info["cmd"]
         if cmd == "talk":
             await self.ptt_toggle()
-        elif cmd in ("talk-down", "talk-up"):  # SUPER + Space: press and release binds
+        elif cmd in ("talk-down", "talk-up"):  # F8: press and release binds
             await self.ptt(cmd == "talk-down")
         elif cmd in ("stop", "new", "quit"):
             await self.handle({"t": cmd})

@@ -12,6 +12,7 @@ ShaderEffect {
 
     // shader uniforms
     property real time: 0
+    property real spin: 0
     property real level: 0
     property real energy: 0.1
     property real think: 0
@@ -46,6 +47,7 @@ ShaderEffect {
             const k = 60 * dt;  // frame-rate independent smoothing
             const lerp = (a, b, t) => a + (b - a) * Math.min(1, t * k);
             orb.time += dt;
+            orb.spin += dt * (1 + orb.energy * 5);
             orb.level = lerp(orb.level, orb.targetLevel, orb.targetLevel > orb.level ? 0.35 : 0.12);
             const tb = orb.targetBands;
             const b = orb.bands;
