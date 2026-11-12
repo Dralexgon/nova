@@ -135,5 +135,6 @@ the work, not just the voice.
 - `window`: `quickshell` (default), `app` / `kiosk` (Firefox + web face), or `none`
 
 ## TODO
+- [ ] use open whisper
 - [ ] VR space where I can use Nova like Jarvis from Iron Man (a separate app in this repo, e.g. `vr/`,
       as another face of the same backend)
