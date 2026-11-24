@@ -117,8 +117,8 @@ class Nova:
 
     async def set_mode(self, mode: str):
         if mode == "toggle":
-            mode = "full" if self.mode == "mini" else "mini"
-        if mode in ("full", "mini"):
+            mode = "full" if self.mode in ("mini", "hidden") else "mini"
+        if mode in ("full", "mini", "hidden"):
             self.mode = mode
             await self.send(t="mode", v=mode)
             self.tray.update(mode=mode)
@@ -300,7 +300,7 @@ class Nova:
     # ---------- Actions from [[markers]] ----------
     async def act(self, action: str):
         print("action:", action, flush=True)
-        if action in ("mini", "full"):
+        if action in ("mini", "full", "hidden"):
             await self.set_mode(action)
         elif action.startswith("theme:"):
             await self.set_theme(action[6:].strip())
@@ -565,7 +565,7 @@ class Nova:
             await self.ptt(cmd == "talk-down")
         elif cmd in ("stop", "new", "quit"):
             await self.handle({"t": cmd})
-        elif cmd in ("toggle", "mini", "full"):
+        elif cmd in ("toggle", "mini", "full", "hidden"):
             await self.set_mode(cmd)
         elif cmd in ("theme", "theme-desktop", "theme-default"):
             await self.set_theme(cmd[6:] or "toggle")

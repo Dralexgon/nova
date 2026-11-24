@@ -127,7 +127,7 @@ class Menu(ServiceInterface):
         t = self.tray
         busy = t.state not in ("idle",)
         return {
-            SHOW: {"label": Variant("s", f"Show {t.name}" if t.mode == "mini" else f"Shrink {t.name}")},
+            SHOW: {"label": Variant("s", f"Show {t.name}" if t.mode in ("mini", "hidden") else f"Shrink {t.name}")},
             TALK: {"label": Variant("s", "Send" if t.state == "listening" else "Talk")},
             STOP: {"label": Variant("s", "Stop"), "visible": Variant("b", busy and t.state != "listening")},
             NEW: {"label": Variant("s", "New conversation")},
