@@ -1,4 +1,4 @@
-"""Nova's brain: Claude (through the Claude Code CLI login) or a local Ollama model.
+"""Nova's brain: Claude (through the Claude Code CLI login) or a local GGUF model on llama.cpp's llama-server.
 
 Both expose `async for delta in brain.ask(text)` yielding text as it streams.
 The brains she can switch between are the `brains` presets in config.json;
@@ -16,11 +16,9 @@ import aiohttp
 
 
 def brains(cfg: dict) -> dict[str, dict]:
-    """Brain presets, name -> {provider, model, label}. Old configs (claude_model /
-    ollama_model) still work."""
+    """Brain presets, name -> {provider, model, label}. Old configs (claude_model) still work."""
     return cfg.get("brains") or {
         "claude": {"provider": "claude", "model": cfg.get("claude_model", "sonnet"), "label": "Claude"},
-        "ollama": {"provider": "ollama", "model": cfg.get("ollama_model", "qwen3:8b"), "label": "Local"},
     }
 
 
@@ -198,7 +196,7 @@ def local_prompt(cfg: dict) -> str:
 
 
 def persona(cfg: dict) -> str:
-    local = current_brain(cfg)["provider"] == "ollama"
+    local = current_brain(cfg)["provider"] == "llama"
     return (
         f"You are {ai_name(cfg)}, a voice AI companion, like the warm, witty AIs of "
         f"science-fiction films. You are talking out loud with {cfg['user']} "
@@ -349,40 +347,108 @@ class ClaudeBrain:
                 proc.kill()
 
 
-OLLAMA = "http://127.0.0.1:11434"
+class LlamaBrain:
+    """A local GGUF model on llama.cpp's llama-server (OpenAI-compatible API).
 
-
-class OllamaBrain:
+    Nova runs her own llama-server (systemd user unit `nova-llama`, port 8092 by default) so it
+    doesn't clash with Fireside's on 8091: started when this brain is picked, stopped when she
+    switches brain or quits, so the VRAM is free again. Preset keys: `model` (path to the .gguf),
+    optional `port`, `num_ctx` (16384), `num_predict` (reply cap, 1024)."""
     session_id = None  # no resume across restarts for the local model
+    UNIT = "nova-llama"
 
     def __init__(self, cfg: dict, cwd=None):
         self.cfg = cfg
         self.history = [{"role": "system", "content": persona(cfg)}]
+        b = current_brain(cfg)
+        self.url = f"http://127.0.0.1:{b.get('port', 8092)}"
+        self.started = False
+        try:  # load the model while the user is still talking
+            self.loading = asyncio.get_running_loop().create_task(self.ensure_server())
+        except RuntimeError:
+            self.loading = None
+
+    async def healthy(self) -> bool:
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=2)) as s:
+                async with s.get(self.url + "/health") as r:
+                    return r.status == 200
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            return False
+
+    async def unit_active(self) -> bool:
+        p = await asyncio.create_subprocess_exec(
+            "systemctl", "--user", "is-active", "--quiet", self.UNIT)
+        return await p.wait() == 0
+
+    async def ensure_server(self):
+        if await self.healthy():
+            return
+        b = current_brain(self.cfg)
+        model = Path(b["model"]).expanduser()
+        if not model.exists():
+            raise RuntimeError(f"no model file at {model}")
+        if not await self.unit_active():
+            # --fit: offload what fits in the free VRAM and keep 4 GB for the desktop
+            # (Fireside's Gemma may be loaded too); the rest runs on the CPU.
+            p = await asyncio.create_subprocess_exec(
+                "systemd-run", "--user", "--collect", "--quiet", f"--unit={self.UNIT}",
+                self.cfg.get("llama_server", "llama-server"), "-m", str(model),
+                "--alias", "local", "--host", "127.0.0.1", "--port", self.url.rsplit(":", 1)[1],
+                "-c", str(b.get("num_ctx", 16384)), "-np", "1",
+                "--fit", "on", "--fit-target", "4096", "-fa", "on", "--jinja")
+            if await p.wait() != 0:
+                raise RuntimeError("could not start llama-server (systemd-run failed)")
+            self.started = True
+        for _ in range(180):
+            if await self.healthy():
+                return
+            if not await self.unit_active():
+                raise RuntimeError(f"llama-server exited (journalctl --user -u {self.UNIT})")
+            await asyncio.sleep(1)
+        raise RuntimeError("llama-server took too long to load the model")
+
+    async def ready(self):
+        if self.loading:
+            task, self.loading = self.loading, None
+            try:
+                await task
+                return
+            except RuntimeError:
+                pass  # retry below, with the error going to the caller
+        await self.ensure_server()
 
     async def ask(self, text: str):
         self.history.append({"role": "user", "content": text})
         reply = ""
         b = current_brain(self.cfg)
-        body = {"model": b["model"], "messages": self.history,
-                "stream": True, "think": False, "keep_alive": -1,
-                # num_predict: spoken replies are short, and it stops a runaway loop
-                "options": {"num_ctx": b.get("num_ctx", 16384),
-                            "num_predict": b.get("num_predict", 1024)}}
+        body = {"model": "local", "messages": self.history, "stream": True,
+                # spoken replies are short, and the cap stops a runaway loop
+                "max_tokens": b.get("num_predict", 1024),
+                "chat_template_kwargs": {"enable_thinking": False}}
         timeout = aiohttp.ClientTimeout(total=None, sock_read=120)
         try:
+            await self.ready()
             async with aiohttp.ClientSession(timeout=timeout) as s:
-                async with s.post(OLLAMA + "/api/chat", json=body) as r:
+                async with s.post(self.url + "/v1/chat/completions", json=body) as r:
+                    if r.status != 200:
+                        raise RuntimeError(f"llama-server: HTTP {r.status} {await r.text()}")
                     async for line in r.content:
-                        if not line.strip():
+                        line = line.decode().strip()
+                        if not line.startswith("data:"):
                             continue
-                        ev = json.loads(line)
+                        data = line[5:].strip()
+                        if data == "[DONE]":
+                            break
+                        ev = json.loads(data)
                         if ev.get("error"):
-                            raise RuntimeError(f"Ollama: {ev['error']}")
-                        delta = ev.get("message", {}).get("content", "")
+                            raise RuntimeError(f"llama-server: {ev['error']}")
+                        choices = ev.get("choices") or [{}]
+                        delta = choices[0].get("delta", {}).get("content") or ""
                         reply += delta
                         yield delta
         except aiohttp.ClientConnectorError:
-            raise RuntimeError("Ollama is not running (systemctl status ollama)")
+            raise RuntimeError(f"llama-server is not running (journalctl --user -u {self.UNIT})")
         except asyncio.TimeoutError:
             raise RuntimeError("the local model stopped answering")
         finally:
@@ -393,10 +459,11 @@ class OllamaBrain:
     async def update_memory(self, text: str):
         """A small separate call with a JSON schema, much more reliable than asking the
         talking model to write markers: what should be saved or deleted?"""
-        b = current_brain(self.cfg)
         listing = numbered_memory(self.cfg) or "(empty)"
-        body = {"model": b["model"], "stream": False, "think": False, "keep_alive": -1,
-                "format": MEMORY_SCHEMA, "options": {"temperature": 0, "num_ctx": 4096},
+        body = {"model": "local", "stream": False, "temperature": 0, "max_tokens": 512,
+                "chat_template_kwargs": {"enable_thinking": False},
+                "response_format": {"type": "json_schema",
+                                    "json_schema": {"name": "memory", "schema": MEMORY_SCHEMA}},
                 "messages": [
                     {"role": "system", "content": (
                         f"You manage a numbered list of facts about {self.cfg['user']} "
@@ -409,9 +476,9 @@ class OllamaBrain:
                                                 f"{self.cfg['user']} said: {text}"}]}
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as s:
-                async with s.post(OLLAMA + "/api/chat", json=body) as r:
-                    out = json.loads((await r.json())["message"]["content"])
-        except (aiohttp.ClientError, asyncio.TimeoutError, KeyError, ValueError) as e:
+                async with s.post(self.url + "/v1/chat/completions", json=body) as r:
+                    out = json.loads((await r.json())["choices"][0]["message"]["content"])
+        except (aiohttp.ClientError, asyncio.TimeoutError, KeyError, IndexError, ValueError) as e:
             print("memory update failed:", repr(e), flush=True)
             return
         gone = forget(self.cfg, " ".join(str(n) for n in out.get("forget", []))) \
@@ -431,7 +498,11 @@ class OllamaBrain:
         self.history = [{"role": "system", "content": persona(self.cfg)}]
 
     async def close(self):
-        pass
+        """Free the VRAM: stop the llama-server this brain uses."""
+        if self.loading:
+            self.loading.cancel()
+        p = await asyncio.create_subprocess_exec("systemctl", "--user", "stop", self.UNIT)
+        await p.wait()
 
 
 def make_brain(cfg: dict, cwd, resume: str | None = None):
@@ -440,6 +511,6 @@ def make_brain(cfg: dict, cwd, resume: str | None = None):
     elif cfg.get("coding"):
         cwd = Path(cfg["project_dir"]).expanduser()
         cwd.mkdir(parents=True, exist_ok=True)
-    if current_brain(cfg)["provider"] == "ollama":
-        return OllamaBrain(cfg, cwd)
+    if current_brain(cfg)["provider"] == "llama":
+        return LlamaBrain(cfg, cwd)
     return ClaudeBrain(cfg, cwd, resume)

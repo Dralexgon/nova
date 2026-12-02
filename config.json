@@ -1,7 +1,7 @@
 {
   "name": "Nova",
   "user": "Alex",
-  "brain": "qwen",
+  "brain": "claude",
   "brains": {
     "claude": {
       "name": "Nova",
@@ -11,8 +11,8 @@
     },
     "qwen": {
       "name": "Lilith",
-      "provider": "ollama",
-      "model": "huihui_ai/qwen3.5-abliterated:9b",
+      "provider": "llama",
+      "model": "~/dev/ai/llama/models/qwen3.5-9b-abliterated-huihui.gguf",
       "label": "Qwen 3.5 uncensored",
       "num_ctx": 16384,
       "voices": {

@@ -5,7 +5,7 @@ out loud while a reactive orb shows her listening, thinking and speaking.
 
 - Ears: faster-whisper (`small`, CPU)
 - Brain: switchable (see Brains): Claude via the Claude Code CLI login (`claude -p`), or a local
-  uncensored model through Ollama (Qwen 3.5 9B abliterated)
+  uncensored model on llama.cpp's llama-server (Qwen 3.5 9B abliterated)
 - Voice: Kokoro-82M (`af_heart` English, `ff_siwis` French)
 - Face: Quickshell overlay (`face/`): a GPU shader orb on a Wayland layer surface, full screen or a
   floating mini orb; the old web page (`web/`) still works in a browser at http://127.0.0.1:8765
@@ -32,8 +32,8 @@ Controls:
   She waits for the face to connect (up to 30 s, then voice only) and skips it if you are already
   talking. Super+A on a running Nova only toggles the window, so it never greets. All in `Nova.greet()`.
 - New conversation: tray menu "New conversation", N in full screen, `POST /api/new`, or say "start
-  over" (she writes `[[new-conversation]]`). It stops her, drops the Claude session (no resume; Ollama
-  forgets its messages), clears the subtitles and she says she starts fresh. Her `memory/` is kept.
+  over" (she writes `[[new-conversation]]`). It stops her, drops the Claude session (no resume; the local
+  model forgets its messages), clears the subtitles and she says she starts fresh. Her `memory/` is kept.
   Everything goes through `Nova.new_conversation()`.
 
 ## Control panel
@@ -54,26 +54,30 @@ current one, saved when you switch). Each brain is its own character with its ow
 `voices` (laid over the top-level `voices`, per language), both editable in the control panel or
 by asking her (`[[rename:NAME]]`):
 - `claude` (**Nova**, voice `af_heart`): Claude through the Claude Code CLI, with tools (coding, self-modification, memory).
-- `qwen` (**Lilith**, voice `af_bella`): `huihui_ai/qwen3.5-abliterated:9b` on Ollama (5.9 GB on the GPU with a 16k context, about
-  half a second per reply): an uncensored (abliterated) Qwen 3.5, fully local and private, run
+- `qwen` (**Lilith**, voice `af_bella`): `huihui_ai/qwen3.5-abliterated:9b` (the GGUF taken from Ollama, in
+  `~/dev/ai/llama/models/qwen3.5-9b-abliterated-huihui.gguf`) on llama-server (about 5.9 GB on the GPU with a 16k context): an uncensored (abliterated) Qwen 3.5, fully local and private, run
   with thinking off. No tools: she can't edit files, run commands or restart herself, but she
   reads her memory index and still uses the window markers. She has her own memory, apart from
   Claude's, in `memory-qwen/MEMORY.md` (one line per fact, gitignored; edit it by hand freely).
   When you ask her to remember or forget something ("remember", "forget", "souviens-toi",
   "oublie"…), the backend makes one small extra call to the model with a JSON schema (facts to
   save, numbers to delete) and applies it: a 9B model is not reliable at writing markers while
-  talking. `OllamaBrain.update_memory()`. The list is in her
+  talking. `LlamaBrain.update_memory()`. The list is in her
   prompt at the start of every conversation, so uncensored notes never reach Claude. Her
-  conversation itself is not kept across a quit (only Claude can self-restart). Pull it with
-  `ollama pull huihui_ai/qwen3.5-abliterated:9b`. (Gemma 4 12B abliterated was tried and dropped: it
-  keeps "thinking" even with thinking off, and Ollama hides that, so she went silent.)
+  conversation itself is not kept across a quit (only Claude can self-restart). Nova runs her own llama-server for her (`llama-server`
+  from `llama-cpp-rocm`, a `nova-llama` systemd user unit on port 8092, logs in
+  `journalctl --user -u nova-llama`): it starts loading as soon as this brain is picked and stops
+  when she switches brain or quits, so the VRAM is free again. `--fit` keeps 4 GB of VRAM free, so
+  it also runs next to Fireside's Gemma (with more of it on the CPU). (Gemma 4 12B abliterated was
+  tried and dropped: it kept "thinking" even with thinking off, so she went silent.)
 
 Switch with the tray menu (one radio item per brain), B in full screen (cycles), `POST /api/brain`
 (cycles) or `POST /api/brain-<name>`, or by asking her (`[[brain:<name>]]`). Conversations don't
 carry across models, so a switch starts a new conversation (the old transcript is archived, her
 `memory/` is kept) and she says which brain she is on. All in `Nova.set_brain()`.
-To add a model, add a preset: `{"provider": "ollama" | "claude", "model": …, "label": …}`
-(optional for Ollama: `num_ctx`, default 16384; `num_predict`, the reply cap, default 1024).
+To add a model, add a preset: `{"provider": "llama" | "claude", "model": …, "label": …}`, where
+`model` is a `.gguf` path for `llama` (optional: `port`, default 8092; `num_ctx`, default 16384;
+`num_predict`, the reply cap, default 1024).
 
 ## History
 Each conversation is saved as a readable Markdown transcript in `history/` (gitignored, it is
