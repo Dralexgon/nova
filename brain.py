@@ -7,7 +7,9 @@ The brains she can switch between are the `brains` presets in config.json;
 
 import asyncio
 import json
+import os
 import re
+import shutil
 import time
 from collections import deque
 from pathlib import Path
@@ -381,6 +383,33 @@ class LlamaBrain:
             "systemctl", "--user", "is-active", "--quiet", self.UNIT)
         return await p.wait() == 0
 
+    def write_unit(self, model: Path, b: dict):
+        """A unit file in $XDG_RUNTIME_DIR (gone after a reboot), like Fireside's. Not
+        systemd-run: once Fireside's unit has stopped this one, its Conflicts= keeps the dead
+        transient unit loaded and systemd-run refuses to create it again."""
+        server = self.cfg.get("llama_server", "llama-server")
+        server = shutil.which(server) or server
+        # --fit: offload what fits in the free VRAM and keep 4 GB for the desktop; the rest
+        # runs on the CPU.
+        args = [server, "-m", str(model), "--alias", "local", "--host", "127.0.0.1",
+                "--port", self.url.rsplit(":", 1)[1], "-c", str(b.get("num_ctx", 16384)),
+                "-np", "1", "--fit", "on", "--fit-target", "4096", "-fa", "on", "--jinja"]
+
+        def q(s: str) -> str:  # one quoted ExecStart= argument
+            s = s.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$")
+            return f'"{s}"'
+        # Conflicts=: starting this stops the other local LLM servers (Fireside's Gemma, config
+        # key `gpu_rivals`), and Fireside's unit stops this one the same way. With two models in
+        # the VRAM, --fit leaves the second one on the CPU at ~2 tokens/s.
+        rivals = " ".join(self.cfg.get("gpu_rivals", ["fireside-llama.service"]))
+        unit_dir = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "systemd/user"
+        unit_dir.mkdir(parents=True, exist_ok=True)
+        (unit_dir / f"{self.UNIT}.service").write_text(
+            "# Written by Nova (brain.py)\n"
+            f"[Unit]\nDescription=Nova: llama-server ({model.name})\nConflicts={rivals}\n\n"
+            f"[Service]\nType=exec\nExecStart={' '.join(q(a) for a in args)}\n"
+            "Restart=no\nTimeoutStopSec=20\n")
+
     async def ensure_server(self):
         if await self.healthy():
             return
@@ -389,16 +418,11 @@ class LlamaBrain:
         if not model.exists():
             raise RuntimeError(f"no model file at {model}")
         if not await self.unit_active():
-            # --fit: offload what fits in the free VRAM and keep 4 GB for the desktop
-            # (Fireside's Gemma may be loaded too); the rest runs on the CPU.
-            p = await asyncio.create_subprocess_exec(
-                "systemd-run", "--user", "--collect", "--quiet", f"--unit={self.UNIT}",
-                self.cfg.get("llama_server", "llama-server"), "-m", str(model),
-                "--alias", "local", "--host", "127.0.0.1", "--port", self.url.rsplit(":", 1)[1],
-                "-c", str(b.get("num_ctx", 16384)), "-np", "1",
-                "--fit", "on", "--fit-target", "4096", "-fa", "on", "--jinja")
-            if await p.wait() != 0:
-                raise RuntimeError("could not start llama-server (systemd-run failed)")
+            self.write_unit(model, b)
+            for cmd in (("daemon-reload",), ("start", self.UNIT)):
+                p = await asyncio.create_subprocess_exec("systemctl", "--user", *cmd)
+                if await p.wait() != 0:
+                    raise RuntimeError(f"could not start llama-server (systemctl {cmd[0]} failed)")
             self.started = True
         for _ in range(180):
             if await self.healthy():
