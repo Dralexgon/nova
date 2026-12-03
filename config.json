@@ -18,9 +18,8 @@
     "qwen": {
       "name": "Lilith",
       "provider": "llama",
-      "model": "~/dev/ai/llama/models/qwen3.5-9b-abliterated-huihui.gguf",
+      "model": "qwen3.5-9b",
       "label": "Qwen 3.5 uncensored",
-      "num_ctx": 16384,
       "voices": {
         "en": {
           "voice": "af_bella",

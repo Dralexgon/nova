@@ -1,4 +1,4 @@
-"""Nova's brain: Claude (through the Claude Code CLI login) or a local GGUF model on llama.cpp's llama-server.
+"""Nova's brain: Claude (through the Claude Code CLI login) or a local model through llama-swap (llama.cpp).
 
 Both expose `async for delta in brain.ask(text)` yielding text as it streams.
 The brains she can switch between are the `brains` presets in config.json;
@@ -9,7 +9,6 @@ import asyncio
 import json
 import os
 import re
-import shutil
 import time
 from collections import deque
 from pathlib import Path
@@ -350,87 +349,48 @@ class ClaudeBrain:
 
 
 class LlamaBrain:
-    """A local GGUF model on llama.cpp's llama-server (OpenAI-compatible API).
-
-    Nova runs her own llama-server (systemd user unit `nova-llama`, port 8092 by default) so it
-    doesn't clash with Fireside's on 8091: started when this brain is picked, stopped when she
-    switches brain or quits, so the VRAM is free again. Preset keys: `model` (path to the .gguf),
-    optional `port`, `num_ctx` (16384), `num_predict` (reply cap, 1024)."""
+    """A local model through llama-swap (port 8094, nixos/modules/llm.nix in the dotfiles), which
+    starts llama.cpp's llama-server for it and keeps one model in the VRAM at a time, shared with
+    Fireside, opencode and imagegen: asking for this model unloads the one before, and an answer
+    being written is never cut by another app's request. Preset keys: `model` (its id in
+    llama-swap's config), `num_predict` (reply cap, 1024). Config keys: `llama_swap` (its URL),
+    `llama_key_file` (its API key, ~/dev/ai/llama-funnel/api-key when it exists)."""
     session_id = None  # no resume across restarts for the local model
-    UNIT = "nova-llama"
 
     def __init__(self, cfg: dict, cwd=None):
         self.cfg = cfg
         self.history = [{"role": "system", "content": persona(cfg)}]
-        b = current_brain(cfg)
-        self.url = f"http://127.0.0.1:{b.get('port', 8092)}"
-        self.started = False
+        self.swap = cfg.get("llama_swap", "http://127.0.0.1:8094").rstrip("/")
+        self.model = current_brain(cfg)["model"]
         try:  # load the model while the user is still talking
             self.loading = asyncio.get_running_loop().create_task(self.ensure_server())
         except RuntimeError:
             self.loading = None
 
-    async def healthy(self) -> bool:
+    def headers(self) -> dict:
+        h = {"User-Agent": "nova"}  # names Nova in llama-swap's queue (Models monitor)
+        key_file = Path(self.cfg.get("llama_key_file", "~/dev/ai/llama-funnel/api-key")).expanduser()
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=2)) as s:
-                async with s.get(self.url + "/health") as r:
-                    return r.status == 200
-        except (aiohttp.ClientError, asyncio.TimeoutError):
-            return False
-
-    async def unit_active(self) -> bool:
-        p = await asyncio.create_subprocess_exec(
-            "systemctl", "--user", "is-active", "--quiet", self.UNIT)
-        return await p.wait() == 0
-
-    def write_unit(self, model: Path, b: dict):
-        """A unit file in $XDG_RUNTIME_DIR (gone after a reboot), like Fireside's. Not
-        systemd-run: once Fireside's unit has stopped this one, its Conflicts= keeps the dead
-        transient unit loaded and systemd-run refuses to create it again."""
-        server = self.cfg.get("llama_server", "llama-server")
-        server = shutil.which(server) or server
-        # --fit: offload what fits in the free VRAM and keep 4 GB for the desktop; the rest
-        # runs on the CPU.
-        args = [server, "-m", str(model), "--alias", "local", "--host", "127.0.0.1",
-                "--port", self.url.rsplit(":", 1)[1], "-c", str(b.get("num_ctx", 16384)),
-                "-np", "1", "--fit", "on", "--fit-target", "4096", "-fa", "on", "--jinja"]
-
-        def q(s: str) -> str:  # one quoted ExecStart= argument
-            s = s.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$")
-            return f'"{s}"'
-        # Conflicts=: starting this stops the other local LLM servers (Fireside's Gemma, config
-        # key `gpu_rivals`), and Fireside's unit stops this one the same way. With two models in
-        # the VRAM, --fit leaves the second one on the CPU at ~2 tokens/s.
-        rivals = " ".join(self.cfg.get("gpu_rivals", ["fireside-llama.service"]))
-        unit_dir = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "systemd/user"
-        unit_dir.mkdir(parents=True, exist_ok=True)
-        (unit_dir / f"{self.UNIT}.service").write_text(
-            "# Written by Nova (brain.py)\n"
-            f"[Unit]\nDescription=Nova: llama-server ({model.name})\nConflicts={rivals}\n\n"
-            f"[Service]\nType=exec\nExecStart={' '.join(q(a) for a in args)}\n"
-            "Restart=no\nTimeoutStopSec=20\n")
+            if key := key_file.read_text().strip():
+                h["Authorization"] = "Bearer " + key
+        except OSError:
+            pass
+        return h
 
     async def ensure_server(self):
-        if await self.healthy():
-            return
-        b = current_brain(self.cfg)
-        model = Path(b["model"]).expanduser()
-        if not model.exists():
-            raise RuntimeError(f"no model file at {model}")
-        if not await self.unit_active():
-            self.write_unit(model, b)
-            for cmd in (("daemon-reload",), ("start", self.UNIT)):
-                p = await asyncio.create_subprocess_exec("systemctl", "--user", *cmd)
-                if await p.wait() != 0:
-                    raise RuntimeError(f"could not start llama-server (systemctl {cmd[0]} failed)")
-            self.started = True
-        for _ in range(180):
-            if await self.healthy():
-                return
-            if not await self.unit_active():
-                raise RuntimeError(f"llama-server exited (journalctl --user -u {self.UNIT})")
-            await asyncio.sleep(1)
-        raise RuntimeError("llama-server took too long to load the model")
+        """Load the model: llama-swap answers /upstream/<model>/health once it is up."""
+        if self.model.endswith(".gguf"):
+            raise RuntimeError(f"the brain's model is a file ({self.model}): give its id in llama-swap instead")
+        url = f"{self.swap}/upstream/{self.model}/health"
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=300)) as s:
+                async with s.get(url, headers=self.headers()) as r:
+                    if r.status != 200:
+                        raise RuntimeError(f"llama-swap could not load {self.model}: HTTP {r.status} {(await r.text())[:200]}")
+        except aiohttp.ClientConnectorError:
+            raise RuntimeError("llama-swap is not running (systemctl --user status llama-swap)")
+        except asyncio.TimeoutError:
+            raise RuntimeError("llama-swap took too long to load the model")
 
     async def ready(self):
         if self.loading:
@@ -446,7 +406,7 @@ class LlamaBrain:
         self.history.append({"role": "user", "content": text})
         reply = ""
         b = current_brain(self.cfg)
-        body = {"model": "local", "messages": self.history, "stream": True,
+        body = {"model": self.model, "messages": self.history, "stream": True,
                 # spoken replies are short, and the cap stops a runaway loop
                 "max_tokens": b.get("num_predict", 1024),
                 "chat_template_kwargs": {"enable_thinking": False}}
@@ -454,9 +414,9 @@ class LlamaBrain:
         try:
             await self.ready()
             async with aiohttp.ClientSession(timeout=timeout) as s:
-                async with s.post(self.url + "/v1/chat/completions", json=body) as r:
+                async with s.post(self.swap + "/v1/chat/completions", json=body, headers=self.headers()) as r:
                     if r.status != 200:
-                        raise RuntimeError(f"llama-server: HTTP {r.status} {await r.text()}")
+                        raise RuntimeError(f"llama-swap: HTTP {r.status} {await r.text()}")
                     async for line in r.content:
                         line = line.decode().strip()
                         if not line.startswith("data:"):
@@ -466,13 +426,13 @@ class LlamaBrain:
                             break
                         ev = json.loads(data)
                         if ev.get("error"):
-                            raise RuntimeError(f"llama-server: {ev['error']}")
+                            raise RuntimeError(f"llama-swap: {ev['error']}")
                         choices = ev.get("choices") or [{}]
                         delta = choices[0].get("delta", {}).get("content") or ""
                         reply += delta
                         yield delta
         except aiohttp.ClientConnectorError:
-            raise RuntimeError(f"llama-server is not running (journalctl --user -u {self.UNIT})")
+            raise RuntimeError("llama-swap is not running (systemctl --user status llama-swap)")
         except asyncio.TimeoutError:
             raise RuntimeError("the local model stopped answering")
         finally:
@@ -484,7 +444,7 @@ class LlamaBrain:
         """A small separate call with a JSON schema, much more reliable than asking the
         talking model to write markers: what should be saved or deleted?"""
         listing = numbered_memory(self.cfg) or "(empty)"
-        body = {"model": "local", "stream": False, "temperature": 0, "max_tokens": 512,
+        body = {"model": self.model, "stream": False, "temperature": 0, "max_tokens": 512,
                 "chat_template_kwargs": {"enable_thinking": False},
                 "response_format": {"type": "json_schema",
                                     "json_schema": {"name": "memory", "schema": MEMORY_SCHEMA}},
@@ -500,7 +460,7 @@ class LlamaBrain:
                                                 f"{self.cfg['user']} said: {text}"}]}
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as s:
-                async with s.post(self.url + "/v1/chat/completions", json=body) as r:
+                async with s.post(self.swap + "/v1/chat/completions", json=body, headers=self.headers()) as r:
                     out = json.loads((await r.json())["choices"][0]["message"]["content"])
         except (aiohttp.ClientError, asyncio.TimeoutError, KeyError, IndexError, ValueError) as e:
             print("memory update failed:", repr(e), flush=True)
@@ -522,11 +482,19 @@ class LlamaBrain:
         self.history = [{"role": "system", "content": persona(self.cfg)}]
 
     async def close(self):
-        """Free the VRAM: stop the llama-server this brain uses."""
+        """Free the VRAM when she switches brain or quits: unload the model if it is still the
+        one llama-swap has loaded (it would unload by itself after 10 idle minutes)."""
         if self.loading:
             self.loading.cancel()
-        p = await asyncio.create_subprocess_exec("systemctl", "--user", "stop", self.UNIT)
-        await p.wait()
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as s:
+                async with s.get(self.swap + "/running", headers=self.headers()) as r:
+                    running = {m.get("model") for m in (await r.json()).get("running", [])}
+                if self.model in running:
+                    async with s.post(f"{self.swap}/api/models/unload/{self.model}", headers=self.headers()):
+                        pass
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+            pass
 
 
 def make_brain(cfg: dict, cwd, resume: str | None = None):

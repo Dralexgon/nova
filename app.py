@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Nova: tap or hold Space, talk, and a sci-fi AI answers out loud.
 
-Backend: mic + Whisper, Claude (or a local model on llama-server), Kokoro voice. Faces connect to it:
+Backend: mic + Whisper, Claude (or a local model through llama-swap), Kokoro voice. Faces connect to it:
 the Quickshell overlay (face/) over a Unix socket, or the web page (web/) over a WebSocket.
 """
 

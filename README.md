@@ -5,7 +5,7 @@ out loud while a reactive orb shows her listening, thinking and speaking.
 
 - Ears: faster-whisper (`small`, CPU)
 - Brain: switchable (see Brains): Claude via the Claude Code CLI login (`claude -p`), or a local
-  uncensored model on llama.cpp's llama-server (Qwen 3.5 9B abliterated)
+  uncensored model on llama.cpp through llama-swap (Qwen 3.5 9B abliterated)
 - Voice: Kokoro-82M (`af_heart` English, `ff_siwis` French)
 - Face: Quickshell overlay (`face/`): a GPU shader orb on a Wayland layer surface, full screen or a
   floating mini orb; the old web page (`web/`) still works in a browser at http://127.0.0.1:8765
@@ -55,7 +55,7 @@ current one, saved when you switch). Each brain is its own character with its ow
 by asking her (`[[rename:NAME]]`):
 - `claude` (**Nova**, voice `af_heart`): Claude through the Claude Code CLI, with tools (coding, self-modification, memory).
 - `qwen` (**Lilith**, voice `af_bella`): `huihui_ai/qwen3.5-abliterated:9b` (the GGUF taken from Ollama, in
-  `~/dev/ai/llama/models/qwen3.5-9b-abliterated-huihui.gguf`) on llama-server (about 5.9 GB on the GPU with a 16k context): an uncensored (abliterated) Qwen 3.5, fully local and private, run
+  `~/dev/ai/llama/models/qwen3.5-9b-abliterated-huihui.gguf`), `qwen3.5-9b` in llama-swap: an uncensored (abliterated) Qwen 3.5, fully local and private, run
   with thinking off. No tools: she can't edit files, run commands or restart herself, but she
   reads her memory index and still uses the window markers. She has her own memory, apart from
   Claude's, in `memory-qwen/MEMORY.md` (one line per fact, gitignored; edit it by hand freely).
@@ -64,11 +64,15 @@ by asking her (`[[rename:NAME]]`):
   save, numbers to delete) and applies it: a 9B model is not reliable at writing markers while
   talking. `LlamaBrain.update_memory()`. The list is in her
   prompt at the start of every conversation, so uncensored notes never reach Claude. Her
-  conversation itself is not kept across a quit (only Claude can self-restart). Nova runs her own llama-server for her (`llama-server`
-  from `llama-cpp-rocm`, a `nova-llama` systemd user unit on port 8092, logs in
-  `journalctl --user -u nova-llama`): it starts loading as soon as this brain is picked and stops
-  when she switches brain or quits, so the VRAM is free again. `--fit` keeps 4 GB of VRAM free, so
-  it also runs next to Fireside's Gemma (with more of it on the CPU). (Gemma 4 12B abliterated was
+  conversation itself is not kept across a quit (only Claude can self-restart). Her model runs in
+  [llama-swap](https://github.com/mostlygeek/llama-swap) (port 8094, set up in my dotfiles'
+  `nixos/modules/llm.nix`), which keeps one model in the VRAM at a time for every app (Fireside,
+  opencode, imagegen): asking for hers unloads the one before, and an answer being written is
+  never cut by another app. It starts loading as soon as this brain is picked, and is unloaded
+  when she switches brain or quits (if it's still the one loaded), so the VRAM is free again;
+  llama-swap also unloads it after 10 idle minutes. Its logs: llama-swap's (`journalctl --user -u
+  llama-swap`, or the Models monitor). The API key of llama-swap's Funnel
+  (`~/dev/ai/llama-funnel/api-key`, config key `llama_key_file`) is sent when it exists. (Gemma 4 12B abliterated was
   tried and dropped: it kept "thinking" even with thinking off, so she went silent.)
 
 Switch with the tray menu (one radio item per brain), B in full screen (cycles), `POST /api/brain`
@@ -76,8 +80,9 @@ Switch with the tray menu (one radio item per brain), B in full screen (cycles),
 carry across models, so a switch starts a new conversation (the old transcript is archived, her
 `memory/` is kept) and she says which brain she is on. All in `Nova.set_brain()`.
 To add a model, add a preset: `{"provider": "llama" | "claude", "model": …, "label": …}`, where
-`model` is a `.gguf` path for `llama` (optional: `port`, default 8092; `num_ctx`, default 16384;
-`num_predict`, the reply cap, default 1024).
+`model` is the model's id in llama-swap for `llama` (optional: `num_predict`, the reply cap,
+default 1024). Its context and llama.cpp flags are set in llama-swap's config; `llama_swap` in
+`config.json` changes llama-swap's address (default `http://127.0.0.1:8094`).
 
 ## History
 Each conversation is saved as a readable Markdown transcript in `history/` (gitignored, it is
