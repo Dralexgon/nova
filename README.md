@@ -55,7 +55,7 @@ current one, saved when you switch). Each brain is its own character with its ow
 by asking her (`[[rename:NAME]]`):
 - `claude` (**Nova**, voice `af_heart`): Claude through the Claude Code CLI, with tools (coding, self-modification, memory).
 - `qwen` (**Lilith**, voice `af_bella`): `huihui_ai/qwen3.5-abliterated:9b` (the GGUF taken from Ollama, in
-  `~/dev/ai/llama/models/qwen3.5-9b-abliterated-huihui.gguf`), `qwen3.5-9b` in llama-swap: an uncensored (abliterated) Qwen 3.5, fully local and private, run
+  `~/dev/ai/alex-inference/models/qwen3.5-9b-abliterated-huihui.gguf`), `qwen3.5-9b` in llama-swap: an uncensored (abliterated) Qwen 3.5, fully local and private, run
   with thinking off. No tools: she can't edit files, run commands or restart herself, but she
   reads her memory index and still uses the window markers. She has her own memory, apart from
   Claude's, in `memory-qwen/MEMORY.md` (one line per fact, gitignored; edit it by hand freely).
@@ -66,7 +66,7 @@ by asking her (`[[rename:NAME]]`):
   prompt at the start of every conversation, so uncensored notes never reach Claude. Her
   conversation itself is not kept across a quit (only Claude can self-restart). Her model runs in
   [llama-swap](https://github.com/mostlygeek/llama-swap) (port 8094, set up in
-  `~/dev/ai/llama`), which keeps one model in the VRAM at a time for every app (Fireside,
+  `~/dev/ai/alex-inference`), which keeps one model in the VRAM at a time for every app (Fireside,
   opencode, imagegen): asking for hers unloads the one before, and an answer being written is
   never cut by another app. It starts loading as soon as this brain is picked, and is unloaded
   when she switches brain or quits (if it's still the one loaded), so the VRAM is free again;
