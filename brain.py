@@ -349,7 +349,7 @@ class ClaudeBrain:
 
 
 class LlamaBrain:
-    """A local model through llama-swap (port 8094, nixos/modules/llm.nix in the dotfiles), which
+    """A local model through llama-swap (port 8094, ~/dev/ai/llama), which
     starts llama.cpp's llama-server for it and keeps one model in the VRAM at a time, shared with
     Fireside, opencode and imagegen: asking for this model unloads the one before, and an answer
     being written is never cut by another app's request. Preset keys: `model` (its id in

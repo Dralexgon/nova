@@ -65,8 +65,8 @@ by asking her (`[[rename:NAME]]`):
   talking. `LlamaBrain.update_memory()`. The list is in her
   prompt at the start of every conversation, so uncensored notes never reach Claude. Her
   conversation itself is not kept across a quit (only Claude can self-restart). Her model runs in
-  [llama-swap](https://github.com/mostlygeek/llama-swap) (port 8094, set up in my dotfiles'
-  `nixos/modules/llm.nix`), which keeps one model in the VRAM at a time for every app (Fireside,
+  [llama-swap](https://github.com/mostlygeek/llama-swap) (port 8094, set up in
+  `~/dev/ai/llama`), which keeps one model in the VRAM at a time for every app (Fireside,
   opencode, imagegen): asking for hers unloads the one before, and an answer being written is
   never cut by another app. It starts loading as soon as this brain is picked, and is unloaded
   when she switches brain or quits (if it's still the one loaded), so the VRAM is free again;
